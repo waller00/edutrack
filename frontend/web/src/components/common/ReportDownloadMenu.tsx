@@ -21,6 +21,7 @@ const OPTIONS: { format: ReportFormat; label: string; detail: string; Icon: type
 export default function ReportDownloadMenu({
   pathFor,
   fallbackName,
+  label = 'Descargar informe',
   disabled = false,
   note,
   tour,
@@ -29,6 +30,8 @@ export default function ReportDownloadMenu({
   pathFor: (format: ReportFormat) => string
   /** Nombre del archivo si el servidor no manda uno. */
   fallbackName: (format: ReportFormat) => string
+  /** El texto del botón: qué se baja («Descargar informe completo», «Descargar esta sección»). */
+  label?: string
   disabled?: boolean
   /** Qué trae el informe, en una línea. */
   note?: string
@@ -92,14 +95,14 @@ export default function ReportDownloadMenu({
         className="btn-secondary inline-flex min-h-10 items-center gap-2 text-sm disabled:opacity-50"
       >
         {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Download className="h-4 w-4" aria-hidden />}
-        Descargar informe
+        {label}
         <ChevronDown className={`h-4 w-4 transition ${open ? 'rotate-180' : ''}`} aria-hidden />
       </button>
       {open && (
         <div
           id={panelId}
           role="group"
-          aria-label="Descargar informe"
+          aria-label={label}
           className="absolute right-0 z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] space-y-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
         >
           {note && <p className="px-2 pb-1 pt-1 text-xs leading-relaxed text-slate-500">{note}</p>}

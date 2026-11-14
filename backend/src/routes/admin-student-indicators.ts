@@ -5,7 +5,12 @@ import { userPermissionScope } from '../middlewares/auth.js'
 import { resolveSchoolYearIdForList } from '../services/school-year-service.js'
 import { isReportCardPeriod } from '../services/gradebook/period-closure.js'
 import { loadStudentIndicatorsReport } from '../services/student-indicators/report.js'
-import type { IndicatorAccess, ReportPeriod } from '../services/student-indicators/report-sections.js'
+import {
+  canSeeSection,
+  INDICATOR_SECTION_IDS,
+  type IndicatorAccess,
+  type ReportPeriod,
+} from '../services/student-indicators/report-sections.js'
 import { REPORT_FORMATS, sendReport } from '../services/reports/send.js'
 
 /**
@@ -22,6 +27,8 @@ const reportQuery = z.object({
   format: z.enum(REPORT_FORMATS),
   schoolYearId: z.string().uuid().optional(),
   periodId: z.string().uuid().optional(),
+  /** La pestaña desde donde se descarga: sin ella o con `resumen`, el informe completo. */
+  section: z.enum(INDICATOR_SECTION_IDS).optional(),
 })
 
 /** Lo que ve en la pantalla: cada sección pide su permiso con alcance `all`. */
@@ -50,7 +57,7 @@ r.get('/report', async (req: any, res) => {
   const parsed = reportQuery.safeParse(req.query)
   if (!parsed.success) return res.status(400).json({ message: 'Parámetros inválidos', errors: parsed.error.errors })
   try {
-    const { format, periodId } = parsed.data
+    const { format, periodId, section } = parsed.data
     const schoolYearId = await resolveSchoolYearIdForList(prisma, {
       role: req.user?.role,
       // Montado con alcance `all`: quien llega ve todo el centro y elige el ciclo.
@@ -63,14 +70,18 @@ r.get('/report', async (req: any, res) => {
     if (period === 'mismatch') return res.status(400).json({ message: 'Ese boletín no es de este ciclo lectivo.', code: 'PERIOD_MISMATCH' })
 
     const access = await accessOf(req)
-    const report = await loadStudentIndicatorsReport({ schoolYearId, period, access, generatedAt: new Date() })
+    // Una sección que no ve en pantalla tampoco la baja (el link se puede armar a mano).
+    if (section && !canSeeSection(section, access)) {
+      return res.status(403).json({ message: 'No tenés acceso a esa sección.', code: 'SECTION_FORBIDDEN' })
+    }
+    const report = await loadStudentIndicatorsReport({ schoolYearId, period, access, section, generatedAt: new Date() })
     return await sendReport(req, res, {
       report,
       format,
       audit: {
         kind: 'student-indicators-report',
         entityId: schoolYearId,
-        details: { periodId: period?.id ?? null, sections: report.sections.map((section) => section.id) },
+        details: { periodId: period?.id ?? null, sections: report.sections.map((s) => s.id) },
       },
     })
   } catch (error) {

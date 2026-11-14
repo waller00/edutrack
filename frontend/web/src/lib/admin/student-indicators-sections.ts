@@ -110,13 +110,34 @@ export function indicatorPaths(input: PathInput) {
 }
 
 /**
- * El informe (PDF o Excel) de lo que se está mirando: el ciclo del menú y el boletín elegido. Trae
- * las secciones que quien lo baja puede ver; las decide el servidor con los mismos permisos.
+ * El informe (PDF o Excel) de lo que se está mirando: el ciclo del menú y el boletín elegido.
+ * Desde el Resumen es el completo, con las secciones que quien lo baja puede ver (las decide el
+ * servidor con los mismos permisos); desde otra sección, sólo esa.
  */
-export function indicatorReportPath(input: { query: string; period: { id: string } | null }, format: 'pdf' | 'xlsx'): string {
+export function indicatorReportPath(
+  input: { query: string; period: { id: string } | null; section?: IndicatorSectionId },
+  format: 'pdf' | 'xlsx',
+): string {
   const params = new URLSearchParams({ format })
   if (input.period) params.set('periodId', input.period.id)
+  if (input.section && input.section !== 'resumen') params.set('section', input.section)
   return withYear(`/admin/student-indicators/report?${params.toString()}`, input.query)
+}
+
+/** Qué baja el botón desde cada sección, en sus palabras. */
+export function indicatorReportText(section: IndicatorSection): { label: string; note: string; filePrefix: string } {
+  if (section.id === 'resumen') {
+    return {
+      label: 'Descargar informe completo',
+      note: 'Todas las secciones que ves, con el ciclo y el boletín elegidos.',
+      filePrefix: 'Indicadores de estudiantes',
+    }
+  }
+  return {
+    label: 'Descargar esta sección',
+    note: `Sólo «${section.label}», con el ciclo${section.usesReportCard ? ' y el boletín elegidos' : ' elegido'}. El informe completo se baja desde el Resumen.`,
+    filePrefix: `Indicadores de estudiantes - ${section.label}`,
+  }
 }
 
 /** La URL con esos cambios: `null` saca el parámetro, el resto queda como estaba. */

@@ -186,7 +186,7 @@ export const SCREEN_SPOTS: Partial<Record<ModuleId, Spot[]>> = {
     {
       target: 'student-indicators.report',
       title: 'Descargá el informe',
-      text: 'Todas las secciones que ves, en PDF para imprimir o en Excel para trabajar los números, con el ciclo y el boletín elegidos.',
+      text: 'Desde el Resumen, el informe completo; desde cada sección, sólo esa. En PDF para imprimir o en Excel para trabajar los números, con el ciclo y el boletín elegidos.',
     },
   ],
   tuition: [

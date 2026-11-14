@@ -1011,9 +1011,11 @@ seguimiento".
 - **Toda gráfica tiene su tabla** ("Ver datos de la gráfica") y una descripción para lectores de
   pantalla: el dato nunca depende sólo del color.
 
-**Informe descargable** ("Descargar informe", junto a "Actualizar"; `GET
-/admin/student-indicators/report?format=pdf|xlsx&schoolYearId=&periodId=`): todas las secciones
-que quien lo baja ve en pantalla, con el ciclo del menú y el boletín elegido, en **PDF** (A4, logo y
+**Informe descargable** (junto a "Actualizar"; `GET
+/admin/student-indicators/report?format=pdf|xlsx&schoolYearId=&periodId=&section=`): desde el
+**Resumen**, "Descargar informe completo" trae todas las secciones que quien lo baja ve en pantalla;
+desde cualquier otra sección, "Descargar esta sección" trae sólo esa (y el boletín, sólo si esa
+sección se calcula sobre uno). Va con el ciclo del menú y el boletín elegido, en **PDF** (A4, logo y
 nombre de la institución, para imprimir o llevar a la reunión) o en **Excel** (una hoja por tabla,
 los porcentajes como número). Sale de los mismos servicios que la pantalla
 (`services/student-indicators/report.ts`); las listas van completas (quién necesita atención,

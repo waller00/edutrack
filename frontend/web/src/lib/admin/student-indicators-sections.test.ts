@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { indicatorAccess, indicatorPaths, indicatorReportPath, nextQuery, resolveSection, visibleSections } from './student-indicators-sections'
+import {
+  INDICATOR_SECTIONS,
+  indicatorAccess,
+  indicatorPaths,
+  indicatorReportPath,
+  indicatorReportText,
+  nextQuery,
+  resolveSection,
+  visibleSections,
+} from './student-indicators-sections'
 
 const me = (...ids: string[]) => ({ permissions: ids.map((id) => ({ id, scope: 'all' as const })) })
 
@@ -78,5 +87,22 @@ describe('el informe descargable', () => {
 
   it('sin boletines todavía, sólo el ciclo', () => {
     expect(indicatorReportPath({ query: '', period: null }, 'xlsx')).toBe('/admin/student-indicators/report?format=xlsx')
+  })
+
+  it('desde el Resumen es el completo; desde otra sección, sólo esa', () => {
+    expect(indicatorReportPath({ query: '', period: null, section: 'resumen' }, 'pdf')).toBe('/admin/student-indicators/report?format=pdf')
+    expect(indicatorReportPath({ query: '', period: null, section: 'trayectoria' }, 'pdf')).toBe(
+      '/admin/student-indicators/report?format=pdf&section=trayectoria',
+    )
+  })
+
+  it('el botón dice qué baja', () => {
+    const byId = (id: string) => INDICATOR_SECTIONS.find((s) => s.id === id)!
+    expect(indicatorReportText(byId('resumen')).label).toBe('Descargar informe completo')
+    expect(indicatorReportText(byId('riesgo'))).toEqual({
+      label: 'Descargar esta sección',
+      note: 'Sólo «Quién necesita atención», con el ciclo y el boletín elegidos. El informe completo se baja desde el Resumen.',
+      filePrefix: 'Indicadores de estudiantes - Quién necesita atención',
+    })
   })
 })

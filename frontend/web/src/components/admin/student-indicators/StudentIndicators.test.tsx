@@ -337,11 +337,11 @@ describe('datos de otro ciclo', () => {
 })
 
 describe('informe descargable', () => {
-  it('baja el informe del ciclo y el boletín que se están mirando', async () => {
+  it('desde el Resumen baja el informe completo, del ciclo y el boletín que se están mirando', async () => {
     vi.mocked(downloadFile).mockResolvedValue(undefined)
     render(<StudentIndicators />)
     await screen.findByText(/2 de 120/)
-    fireEvent.click(screen.getByRole('button', { name: 'Descargar informe' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Descargar informe completo' }))
     expect(screen.getByText('Todas las secciones que ves, con el ciclo y el boletín elegidos.')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /Excel con los datos/ }))
     await waitFor(() =>
@@ -349,9 +349,24 @@ describe('informe descargable', () => {
     )
   })
 
+  it('desde otra sección baja sólo esa, y avisa dónde está el completo', async () => {
+    vi.mocked(downloadFile).mockResolvedValue(undefined)
+    state.query = 'seccion=asistencia'
+    render(<StudentIndicators />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Descargar esta sección' }))
+    expect(screen.getByText('Sólo «Asistencia», con el ciclo elegido. El informe completo se baja desde el Resumen.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /PDF para imprimir/ }))
+    await waitFor(() =>
+      expect(downloadFile).toHaveBeenCalledWith(
+        '/admin/student-indicators/report?format=pdf&periodId=e2&section=asistencia&schoolYearId=y26',
+        'Indicadores de estudiantes - Asistencia.pdf',
+      ),
+    )
+  })
+
   it('espera a saber los boletines del ciclo', () => {
     mockedApi.mockImplementation(() => new Promise(() => undefined) as never)
     render(<StudentIndicators />)
-    expect(screen.getByRole('button', { name: 'Descargar informe' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Descargar informe completo' })).toBeDisabled()
   })
 })

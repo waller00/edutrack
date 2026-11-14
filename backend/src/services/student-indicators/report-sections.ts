@@ -33,6 +33,29 @@ import type { Cohort, Counts, Trajectory } from './trajectory.js'
 export type IndicatorAccess = { analytics: boolean; reports: boolean }
 export type ReportPeriod = { id: string; name: string; level: string | null }
 
+/**
+ * Las secciones de la pantalla, como `INDICATOR_SECTIONS` del front. Desde el Resumen se baja el
+ * informe completo; desde cualquier otra, sólo esa sección.
+ */
+export const INDICATOR_SECTION_IDS = ['resumen', 'rendimiento', 'materias', 'asistencia', 'trayectoria', 'riesgo'] as const
+export type IndicatorSectionId = (typeof INDICATOR_SECTION_IDS)[number]
+
+const SECTION_INFO: Record<IndicatorSectionId, { title: string; source: keyof IndicatorAccess | 'any'; usesReportCard: boolean }> = {
+  resumen: { title: 'Resumen', source: 'any', usesReportCard: true },
+  rendimiento: { title: 'Rendimiento', source: 'analytics', usesReportCard: true },
+  materias: { title: 'Materias y APE', source: 'reports', usesReportCard: true },
+  asistencia: { title: 'Asistencia', source: 'reports', usesReportCard: false },
+  trayectoria: { title: 'Trayectoria', source: 'analytics', usesReportCard: false },
+  riesgo: { title: 'Quién necesita atención', source: 'reports', usesReportCard: true },
+}
+
+/** Si quien descarga ve esa sección en pantalla (el mismo permiso que `visibleSections`). */
+export function canSeeSection(section: IndicatorSectionId, access: IndicatorAccess): boolean {
+  const { source } = SECTION_INFO[section]
+  return source === 'any' ? access.analytics || access.reports : access[source]
+}
+
+
 type RiskResult = Awaited<ReturnType<typeof loadRisk>>
 type TrendResult = Awaited<ReturnType<typeof loadAttendanceTrend>>
 type ApeResult = Awaited<ReturnType<typeof loadSubjectsApe>>
@@ -757,22 +780,58 @@ function periodText(period: ReportPeriod): string {
   return level ? `${period.name} (${level})` : period.name
 }
 
-export function buildStudentReport(data: StudentReportData): ReportDoc {
-  const { access, year, period } = data
+/** El informe completo: el Resumen y cada sección que quien descarga ve en pantalla. */
+function allSections(data: StudentReportData): ReportSection[] {
+  const { access } = data
   const sections: ReportSection[] = [summarySection(data)]
   if (access.analytics) sections.push(performanceSection(data))
   if (access.reports) sections.push(subjectsSection(data), attendanceSection(data))
   if (access.analytics && data.trajectory) sections.push(trajectorySection(data.trajectory))
   if (access.reports && data.risk) sections.push(riskSection(data.risk))
+  return sections
+}
+
+type SingleSectionId = Exclude<IndicatorSectionId, 'resumen'>
+
+const SINGLE_SECTION: Record<SingleSectionId, (data: StudentReportData) => ReportSection | null> = {
+  rendimiento: performanceSection,
+  materias: subjectsSection,
+  asistencia: attendanceSection,
+  trayectoria: (data) => (data.trajectory ? trajectorySection(data.trajectory) : null),
+  riesgo: (data) => (data.risk ? riskSection(data.risk) : null),
+}
+
+/** Una sección sola, la de la pestaña desde donde se descarga. Sin datos lo dice: nunca un PDF vacío. */
+function singleSection(data: StudentReportData, section: SingleSectionId): ReportSection {
+  return (
+    SINGLE_SECTION[section](data) ?? {
+      id: section,
+      title: SECTION_INFO[section].title,
+      blocks: [{ kind: 'note', lines: ['Todavía no hay datos para esta sección en este ciclo.'] }],
+    }
+  )
+}
+
+/**
+ * Sin `section`, o con `resumen`, el informe completo. Con otra sección, sólo esa: y el boletín
+ * aparece sólo si esa sección se calcula sobre uno (Asistencia y Trayectoria no).
+ */
+export function buildStudentReport(data: StudentReportData, section?: IndicatorSectionId): ReportDoc {
+  const { year, period } = data
+  const only = section && section !== 'resumen' ? section : null
+  const usesReportCard = only === null || SECTION_INFO[only].usesReportCard
+  const name = only ? `Indicadores de estudiantes - ${SECTION_INFO[only].title}` : 'Indicadores de estudiantes'
+  const periodName = usesReportCard && period ? ` - ${period.name}` : ''
+  const filters = [`Ciclo lectivo: ${year.label}`]
+  if (usesReportCard) {
+    filters.push(period ? `Boletín de referencia: ${periodText(period)}` : 'Boletín de referencia: el ciclo todavía no tiene boletines')
+  }
   return {
-    title: 'Indicadores de estudiantes',
-    subtitle: period ? `${year.label} · notas (R) de ${period.name}` : year.label,
-    filters: [
-      `Ciclo lectivo: ${year.label}`,
-      period ? `Boletín de referencia: ${periodText(period)}` : 'Boletín de referencia: el ciclo todavía no tiene boletines',
-    ],
-    sections,
-    filename: `Indicadores de estudiantes ${year.label}${period ? ` - ${period.name}` : ''}`,
+    title: only ? `Indicadores de estudiantes · ${SECTION_INFO[only].title}` : 'Indicadores de estudiantes',
+    subtitle: usesReportCard && period ? `${year.label} · notas (R) de ${period.name}` : year.label,
+    filters,
+    sections: only ? [singleSection(data, only)] : allSections(data),
+    filename: `${name} ${year.label}${periodName}`,
     generatedAt: data.generatedAt,
   }
 }

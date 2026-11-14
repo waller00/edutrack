@@ -85,3 +85,53 @@ describe('loadStudentIndicatorsReport: carga sólo lo que se ve', () => {
     expect(report.sections.find((s) => s.id === 'rendimiento')!.blocks).toEqual([{ kind: 'note', lines: ['Todavía no hay notas de boletín en este ciclo.'] }])
   })
 })
+
+describe('loadStudentIndicatorsReport: desde una pestaña, sólo esa sección', () => {
+  const ALL = { analytics: true, reports: true }
+
+  it('desde el Resumen es el informe completo', async () => {
+    const report = await loadStudentIndicatorsReport({ schoolYearId: 'sy-2026', period: PERIOD, access: ALL, section: 'resumen', generatedAt: NOW })
+    expect(report.sections.map((s) => s.id)).toEqual(['resumen', 'rendimiento', 'materias', 'asistencia', 'trayectoria', 'riesgo'])
+    expect(report.title).toBe('Indicadores de estudiantes')
+  })
+
+  it('Asistencia trae sólo esa sección, sin boletín, y no calcula notas, riesgo ni trayectoria', async () => {
+    const report = await loadStudentIndicatorsReport({ schoolYearId: 'sy-2026', period: PERIOD, access: ALL, section: 'asistencia', generatedAt: NOW })
+    expect(report.sections.map((s) => s.id)).toEqual(['asistencia'])
+    expect(report.title).toBe('Indicadores de estudiantes · Asistencia')
+    expect(report.filters).toEqual(['Ciclo lectivo: Ciclo 2026'])
+    expect(report.filename).toBe('Indicadores de estudiantes - Asistencia Ciclo 2026')
+    expect(loadersMock.loadAttendanceTrend).toHaveBeenCalled()
+    expect(loadersMock.loadRisk).not.toHaveBeenCalled()
+    expect(reportsMock.loadLowGrades).not.toHaveBeenCalled()
+    expect(academicMock.loadAcademicDashboard).not.toHaveBeenCalled()
+    expect(loadersMock.loadTrajectory).not.toHaveBeenCalled()
+  })
+
+  it('Quién necesita atención usa el boletín y sólo calcula el riesgo', async () => {
+    const report = await loadStudentIndicatorsReport({ schoolYearId: 'sy-2026', period: PERIOD, access: ALL, section: 'riesgo', generatedAt: NOW })
+    expect(report.sections.map((s) => s.id)).toEqual(['riesgo'])
+    expect(report.filters).toContain('Boletín de referencia: 2.ª Entrega (ciclo básico)')
+    expect(report.filename).toBe('Indicadores de estudiantes - Quién necesita atención Ciclo 2026 - 2.ª Entrega')
+    expect(loadersMock.loadRisk).toHaveBeenCalledWith('sy-2026', 'p2')
+    expect(loadersMock.loadAttendanceTrend).not.toHaveBeenCalled()
+    expect(loadersMock.loadSubjectsApe).not.toHaveBeenCalled()
+  })
+
+  it('Rendimiento calcula las notas y quiénes bajaron, nada de asistencia', async () => {
+    const report = await loadStudentIndicatorsReport({ schoolYearId: 'sy-2026', period: PERIOD, access: ALL, section: 'rendimiento', generatedAt: NOW })
+    expect(report.sections.map((s) => s.id)).toEqual(['rendimiento'])
+    expect(academicMock.loadAcademicDashboard).toHaveBeenCalled()
+    expect(reportsMock.loadGradeDrops).toHaveBeenCalledWith('p2')
+    expect(loadersMock.loadAttendanceTrend).not.toHaveBeenCalled()
+    expect(reportsMock.loadAbsenceStreaks).not.toHaveBeenCalled()
+  })
+
+  it('una sección sin datos lo dice en vez de dar un informe vacío', async () => {
+    loadersMock.loadTrajectory.mockResolvedValue(null)
+    const report = await loadStudentIndicatorsReport({ schoolYearId: 'sy-2026', period: PERIOD, access: ALL, section: 'trayectoria', generatedAt: NOW })
+    expect(report.sections).toEqual([
+      { id: 'trayectoria', title: 'Trayectoria', blocks: [{ kind: 'note', lines: ['Todavía no hay datos para esta sección en este ciclo.'] }] },
+    ])
+  })
+})

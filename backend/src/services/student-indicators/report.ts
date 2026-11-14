@@ -3,37 +3,52 @@ import { loadAbsenceStreaks, loadAbsenceThresholds, loadGradeDrops, loadLowGrade
 import type { ReportDoc } from '../reports/model.js'
 import { loadAcademicComparison, loadAcademicDashboard, type Ambiguous, type ComparisonDimension, type Level } from './academic.js'
 import { loadAttendanceTrend, loadRisk, loadSubjectsApe, loadTrajectory } from './loaders.js'
-import { buildStudentReport, type IndicatorAccess, type ReportPeriod, type StudentReportData } from './report-sections.js'
+import {
+  buildStudentReport,
+  type IndicatorAccess,
+  type IndicatorSectionId,
+  type ReportPeriod,
+  type StudentReportData,
+} from './report-sections.js'
 
 /**
  * Carga lo que muestra "Indicadores de estudiantes" para el ciclo y el boletín elegidos, con los
- * mismos servicios que la pantalla y sólo para las secciones que quien descarga puede ver.
+ * mismos servicios que la pantalla y sólo para las secciones que quien descarga puede ver. Desde
+ * el Resumen es el informe completo; desde otra sección, sólo se calcula lo de esa sección.
  */
 
 const DIMENSIONS: readonly ComparisonDimension[] = ['SUBJECT', 'COURSE', 'YEAR']
 
 const solved = <T extends object>(result: T | Ambiguous): T | null => ('ambiguous' in result ? null : result)
 
-type Reports = Pick<StudentReportData, 'risk' | 'trend' | 'streaks' | 'thresholds' | 'subjectsApe' | 'lowGrades' | 'drops'>
 type Academic = Pick<StudentReportData, 'dashboard' | 'comparisons'>
 
-const NO_REPORTS: Reports = { risk: null, trend: null, streaks: null, thresholds: null, subjectsApe: null, lowGrades: null, drops: null }
 const NO_ACADEMIC: Academic = { dashboard: null, comparisons: null }
 
-/** Lo de los reportes de estudiantes: faltas, materias y APE, quién necesita atención. */
-async function loadReports(schoolYearId: string, period: ReportPeriod | null, withDrops: boolean): Promise<Reports> {
-  const periodId = period?.id
-  const [risk, trend, streaks, thresholds, subjectsApe, lowGrades, drops] = await Promise.all([
-    loadRisk(schoolYearId, periodId),
-    loadAttendanceTrend(schoolYearId),
-    loadAbsenceStreaks(schoolYearId),
-    loadAbsenceThresholds(schoolYearId),
-    loadSubjectsApe(schoolYearId),
-    periodId ? loadLowGrades(periodId) : null,
-    // "Quiénes bajaron" va en Rendimiento: sólo si también se ve esa sección.
-    periodId && withDrops ? loadGradeDrops(periodId) : null,
-  ])
-  return { risk, trend, streaks, thresholds, subjectsApe, lowGrades, drops }
+/** Cada dato del informe y el permiso de su fuente. */
+type Piece = 'risk' | 'trend' | 'streaks' | 'thresholds' | 'subjectsApe' | 'lowGrades' | 'drops' | 'academic' | 'trajectory'
+
+const ALL_PIECES: readonly Piece[] = ['risk', 'trend', 'streaks', 'thresholds', 'subjectsApe', 'lowGrades', 'drops', 'academic', 'trajectory']
+
+/** Lo que usa cada sección sola (el Resumen usa todo). */
+const SECTION_PIECES: Record<Exclude<IndicatorSectionId, 'resumen'>, readonly Piece[]> = {
+  rendimiento: ['academic', 'lowGrades', 'drops'],
+  materias: ['subjectsApe', 'thresholds', 'streaks', 'risk'],
+  asistencia: ['trend', 'streaks', 'thresholds'],
+  trayectoria: ['trajectory'],
+  riesgo: ['risk'],
+}
+
+function pieceAllowed(piece: Piece, access: IndicatorAccess): boolean {
+  if (piece === 'academic' || piece === 'trajectory') return access.analytics
+  // "Quiénes bajaron" sale de los reportes pero va en Rendimiento: pide los dos permisos.
+  if (piece === 'drops') return access.reports && access.analytics
+  return access.reports
+}
+
+function piecesFor(section: IndicatorSectionId | undefined, access: IndicatorAccess): Set<Piece> {
+  const wanted = section && section !== 'resumen' ? SECTION_PIECES[section] : ALL_PIECES
+  return new Set(wanted.filter((piece) => pieceAllowed(piece, access)))
 }
 
 /** El tablero de notas y las tres comparaciones; entre años, el mismo boletín en cada ciclo. */
@@ -59,21 +74,40 @@ export async function loadStudentIndicatorsReport(params: {
   period: ReportPeriod | null
   access: IndicatorAccess
   generatedAt: Date
+  /** La pestaña desde donde se descarga; sin ella (o con `resumen`), el informe completo. */
+  section?: IndicatorSectionId
 }): Promise<ReportDoc> {
-  const { schoolYearId, period, access } = params
-  const [year, reports, academic, trajectory] = await Promise.all([
+  const { schoolYearId, period, access, section } = params
+  const needs = piecesFor(section, access)
+  const periodId = period?.id
+  const [year, risk, trend, streaks, thresholds, subjectsApe, lowGrades, drops, academic, trajectory] = await Promise.all([
     prisma.schoolYear.findUnique({ where: { id: schoolYearId }, select: { id: true, label: true } }),
-    access.reports ? loadReports(schoolYearId, period, access.analytics) : NO_REPORTS,
-    access.analytics ? loadAcademic(schoolYearId, period) : NO_ACADEMIC,
-    access.analytics ? loadTrajectory(schoolYearId) : null,
+    needs.has('risk') ? loadRisk(schoolYearId, periodId) : null,
+    needs.has('trend') ? loadAttendanceTrend(schoolYearId) : null,
+    needs.has('streaks') ? loadAbsenceStreaks(schoolYearId) : null,
+    needs.has('thresholds') ? loadAbsenceThresholds(schoolYearId) : null,
+    needs.has('subjectsApe') ? loadSubjectsApe(schoolYearId) : null,
+    periodId && needs.has('lowGrades') ? loadLowGrades(periodId) : null,
+    periodId && needs.has('drops') ? loadGradeDrops(periodId) : null,
+    needs.has('academic') ? loadAcademic(schoolYearId, period) : NO_ACADEMIC,
+    needs.has('trajectory') ? loadTrajectory(schoolYearId) : null,
   ])
-  return buildStudentReport({
-    access,
-    year: year ?? { id: schoolYearId, label: 'Ciclo lectivo' },
-    period,
-    generatedAt: params.generatedAt,
-    ...reports,
-    ...academic,
-    trajectory,
-  })
+  return buildStudentReport(
+    {
+      access,
+      year: year ?? { id: schoolYearId, label: 'Ciclo lectivo' },
+      period,
+      generatedAt: params.generatedAt,
+      risk,
+      trend,
+      streaks,
+      thresholds,
+      subjectsApe,
+      lowGrades,
+      drops,
+      ...academic,
+      trajectory,
+    },
+    section,
+  )
 }

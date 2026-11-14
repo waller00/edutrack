@@ -10,6 +10,7 @@ import {
   indicatorAccess,
   indicatorPaths,
   indicatorReportPath,
+  indicatorReportText,
   nextQuery,
   resolveSection,
   visibleSections,
@@ -87,6 +88,7 @@ function FilterBar({
 }>) {
   const { refresh } = useIndicatorRefresh()
   const showPeriod = section.usesReportCard
+  const report = indicatorReportText(section)
   return (
     <div data-tour="student-indicators.filters" className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
       {showPeriod && <ReportCardPeriodSelect periods={reference.periods} value={reference.period?.id ?? ''} onChange={onPeriod} />}
@@ -106,9 +108,10 @@ function FilterBar({
         <ReportDownloadMenu
           tour="student-indicators.report"
           disabled={!periodsReady}
-          note="Todas las secciones que ves, con el ciclo y el boletín elegidos."
-          pathFor={(format) => indicatorReportPath({ query, period: reference.period }, format)}
-          fallbackName={(format) => `Indicadores de estudiantes.${format}`}
+          label={report.label}
+          note={report.note}
+          pathFor={(format) => indicatorReportPath({ query, period: reference.period, section: section.id }, format)}
+          fallbackName={(format) => `${report.filePrefix}.${format}`}
         />
       </div>
     </div>

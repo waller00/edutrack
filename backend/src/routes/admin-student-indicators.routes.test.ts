@@ -101,6 +101,26 @@ describe('informe de indicadores de estudiantes', () => {
     expect(reportMock.loadStudentIndicatorsReport).toHaveBeenCalledWith(expect.objectContaining({ access: { analytics: false, reports: true }, period: null }))
   })
 
+  it('desde una pestaña baja esa sección', async () => {
+    const res = await request(app()).get('/admin/student-indicators/report?format=pdf&section=asistencia').set(header('DIRECCION')).buffer(true)
+    expect(res.status).toBe(200)
+    expect(reportMock.loadStudentIndicatorsReport).toHaveBeenCalledWith(expect.objectContaining({ section: 'asistencia' }))
+  })
+
+  it('una sección que no ve en pantalla no la baja, aunque arme el link a mano', async () => {
+    const res = await request(app())
+      .get('/admin/student-indicators/report?format=pdf&section=rendimiento')
+      .set(header('TEACHER', { 'student-reports.read': 'all' }))
+    expect(res.status).toBe(403)
+    expect(res.body.code).toBe('SECTION_FORBIDDEN')
+    expect(reportMock.loadStudentIndicatorsReport).not.toHaveBeenCalled()
+  })
+
+  it('una sección que no existe es un 400', async () => {
+    const res = await request(app()).get('/admin/student-indicators/report?format=pdf&section=notas').set(header('DIRECCION'))
+    expect(res.status).toBe(400)
+  })
+
   it('cada descarga queda en la auditoría, con ids y sin nombres', async () => {
     await request(app()).get(`/admin/student-indicators/report?format=pdf&periodId=${PERIOD_ID}`).set(header('ADMIN'))
     expect(auditMock.recordDataExport).toHaveBeenCalledTimes(1)
