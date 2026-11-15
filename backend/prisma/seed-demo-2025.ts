@@ -281,9 +281,9 @@ async function seedBiometricDevice(users: Array<Pick<User, 'id'>>) {
   // y el F22 real no autenticará hasta cargar el secreto. allowedIps vacío = cualquier IP.
   const device = await prisma.biometricDevice.create({
     data: {
-      code: process.env.BIOMETRIC_DEVICE_CODE || 'F22-TEST-01',
+      code: process.env.BIOMETRIC_DEVICE_CODE || 'F22',
       admsSerial: process.env.BIOMETRIC_ADMS_SERIAL || 'SRN5260500102',
-      name: process.env.BIOMETRIC_DEVICE_NAME || 'ZKTeco F22 Testing',
+      name: process.env.BIOMETRIC_DEVICE_NAME || 'ZKTeco F22',
       secretHash: sha256(process.env.BIOMETRIC_DEVICE_SECRET || 'liceo-f22-demo-secret'),
       timezone: process.env.BIOMETRIC_DEVICE_TZ || getAppTimezone(),
       isActive: true,

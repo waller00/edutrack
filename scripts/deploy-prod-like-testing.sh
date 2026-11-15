@@ -74,9 +74,9 @@ fi
 
 echo "==> Variables biométrico ADMS (mismos valores que testing; F22 sin reconfigurar)"
 ensure_var ZKTECO_ICLOCK_PORT "0"
-ensure_var BIOMETRIC_DEVICE_CODE "F22-TEST-01"
+ensure_var BIOMETRIC_DEVICE_CODE "F22"
 ensure_var BIOMETRIC_ADMS_SERIAL "SRN5260500102"
-ensure_var BIOMETRIC_DEVICE_NAME "ZKTeco F22 Testing"
+ensure_var BIOMETRIC_DEVICE_NAME "ZKTeco F22"
 ensure_var BIOMETRIC_DEVICE_SECRET "cambialo-por-un-secreto-largo"
 ensure_var BIOMETRIC_DEVICE_TZ "America/Montevideo"
 

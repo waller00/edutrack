@@ -3,8 +3,8 @@
  *
  * El seed deja un liceo hasta el momento en que corre. Desde ahí nadie marca en el reloj ni pasa
  * lista, y Asistencia del personal (que expande las clases del ciclo) cuenta cada clase nueva como
- * una ausencia. Este script hace lo que haría el liceo: el personal marca entrada y salida en el
- * reloj de portería, los docentes pasan lista, alguno llega tarde o falta (con suplente o sin él),
+ * una ausencia. Este script hace lo que haría el liceo: el personal marca entrada y salida, los
+ * docentes pasan lista, alguno llega tarde o falta (con suplente o sin él),
  * alguno se toma licencia, y adscripción carga los justificativos que traen las familias.
  *
  * Sólo agrega lo que ya "pasó" (hasta ahora): nunca borra ni cambia lo que cargó una persona. Es
@@ -51,6 +51,8 @@ const DRY_RUN = process.argv.includes('--dry-run')
 const VERBOSE = process.argv.includes('--verbose')
 const SEEDED_SUFFIX = `@${(process.env.SIM_DOMAIN ?? 'liceo.test').toLowerCase()}`
 const YMD = /^\d{4}-\d{2}-\d{2}$/
+/** Código del reloj simulado en el que se fichan las marcas; vacío (lo normal) = marcas sin fichada. */
+const SIM_DEVICE_CODE = process.env.SIM_DEVICE_CODE ?? ''
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36'
 
 /** Probabilidades: las mismas del seed, para que lo nuevo no se distinga de lo sembrado. */
@@ -1169,7 +1171,11 @@ async function loadStaffMarks(from: string): Promise<StaffMarks> {
       where: { date: { gte: dayStart(from), lte: dayStart(TODAY) }, eventId: { not: null } },
       select: { userId: true, eventId: true, date: true, type: true },
     }),
-    prisma.biometricDevice.findUnique({ where: { code: 'ZK-PORTERIA' }, select: { id: true, mappings: { where: { isActive: true }, select: { id: true, userId: true, deviceUserId: true } } } }),
+    // Las marcas simuladas no salen de un reloj: el único lector es el real, y sus fichadas son
+    // de verdad. Si se vuelve a sembrar uno de mentira, poné acá su código.
+    SIM_DEVICE_CODE
+      ? prisma.biometricDevice.findUnique({ where: { code: SIM_DEVICE_CODE }, select: { id: true, mappings: { where: { isActive: true }, select: { id: true, userId: true, deviceUserId: true } } } })
+      : null,
   ])
   return {
     existing: new Set(rows.map((r) => markKey(r.userId, r.eventId!, uruguayYmdOfInstant(r.date), r.type))),
@@ -1228,7 +1234,7 @@ async function main() {
   const summary = [
     `${year.label}, ${from} → ${TODAY} (desde ${epoch})`,
     `${ctx.occs.length} clases y jornadas`,
-    `${out.attendance.length} marcas del personal (${out.punches.length} del reloj)`,
+    `${out.attendance.length} marcas del personal`,
     `${out.leaves.length} licencias nuevas`,
     `${out.substitutions.length} suplencias`,
     `${out.incidents.length} docentes sin marca`,

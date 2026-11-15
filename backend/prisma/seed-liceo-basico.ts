@@ -1019,37 +1019,15 @@ async function createSubstitutions(ctx: YearCtx, occs: Occ[]) {
 
 type Biometric = { deviceId: string; deviceUserIdByUser: Map<string, string>; mappingIdByUser: Map<string, string> }
 
+/**
+ * El liceo de prueba no inventa un reloj: el único lector es el real (el ZKTeco F22, con las
+ * huellas de quienes se conservan). Antes se sembraba un reloj "de portería" con fichadas de todo
+ * el personal; no era un equipo y confundía en Lectores. Si quedó de una carga anterior, se borra.
+ * Las marcas sembradas quedan como asistencia sin fichada del reloj.
+ */
 async function createBiometricDevice(): Promise<Biometric> {
-  // Los relojes reales se conservan; el simulado de portería se rehace (con sus vínculos y fichadas).
   await prisma.biometricDevice.deleteMany({ where: { code: 'ZK-PORTERIA' } })
-  const device = await prisma.biometricDevice.create({
-    data: {
-      code: 'ZK-PORTERIA',
-      admsSerial: 'CKUP221960118',
-      name: 'Reloj biométrico de portería (ZKTeco F22)',
-      secretHash: crypto.createHash('sha256').update(crypto.randomBytes(24)).digest('hex'),
-      timezone: TZ,
-      isActive: true,
-      allowedIps: ['192.168.10.20'],
-      lastSeenAt: NOW,
-      createdAt: wall('2025-02-20', 11, 0),
-    },
-  })
-  const deviceUserIdByUser = new Map<string, string>()
-  const mappingIdByUser = new Map<string, string>()
-  let n = 101
-  const rows: Prisma.BiometricUserMappingCreateManyInput[] = []
-  for (const p of people.values()) {
-    // El reloj se instaló en febrero de 2025: quien ya no estaba no tiene huella cargada.
-    if (p.spec.role === 'INSPECCION' || (p.spec.until !== undefined && p.spec.until < 2025)) continue
-    const id = uuid()
-    const deviceUserId = String(n++)
-    rows.push({ id, deviceId: device.id, userId: p.id, deviceUserId, isActive: p.spec.until === undefined, createdAt: wall(p.spec.since && p.spec.since > 2025 ? `${p.spec.since}-02-23` : '2025-02-24', 9, 0) })
-    deviceUserIdByUser.set(p.id, deviceUserId)
-    mappingIdByUser.set(p.id, id)
-  }
-  await prisma.biometricUserMapping.createMany({ data: rows })
-  return { deviceId: device.id, deviceUserIdByUser, mappingIdByUser }
+  return { deviceId: '', deviceUserIdByUser: new Map(), mappingIdByUser: new Map() }
 }
 
 class AttendanceWriter {
