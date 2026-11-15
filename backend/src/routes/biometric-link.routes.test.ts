@@ -78,10 +78,22 @@ describe("biometric-link routes", () => {
       code: "F22",
       name: "Entrada",
       secret: "secret-local",
-      allowedIps: ["190.64.10.20", "liceo.com.uy"],
+      allowedIps: ["190.64.10.20", "190.64.10", "http://liceo.duckdns.org"],
     });
     expect(res.status).toBe(400);
     expect(linkMock.createAdminBiometricDevice).not.toHaveBeenCalled();
+  });
+
+  it("POST /biometric/admin/devices acepta el nombre DDNS de una red con IP dinámica", async () => {
+    linkMock.createAdminBiometricDevice.mockResolvedValue({ id: "d1", code: "F22", name: "Entrada" });
+    const res = await request(app()).post("/biometric/admin/devices").send({
+      code: "F22",
+      name: "Entrada",
+      secret: "secret-local",
+      allowedIps: ["liceo.duckdns.org"],
+    });
+    expect(res.status).toBe(201);
+    expect(linkMock.createAdminBiometricDevice).toHaveBeenCalledWith(expect.objectContaining({ allowedIps: ["liceo.duckdns.org"] }));
   });
 
   it("PUT /biometric/admin/devices/:id actualiza lector", async () => {

@@ -168,7 +168,10 @@ docker compose up -d --build auth  # rebuild solo el backend
 > (nginx), así `req.ip` es la IP real. La usan auditoría, rate limit y las IPs permitidas de lectores.
 
 > **Los lectores iClock (`/iclock/*`) no se autentican**: sólo los distingue `admsSerial` + la IP.
-> Un lector sin `allowedIps` no recibe marcas, y el `code` no identifica a un reloj.
+> Un lector sin `allowedIps` no recibe marcas, y el `code` no identifica a un reloj. Con IP dinámica,
+> `allowedIps` lleva el nombre DDNS que actualiza el router (`lib/allowed-sources.ts`: se resuelve
+> al recibir el pedido, caché de 30 s y vuelve a resolver si la IP no coincide; si no resuelve, no
+> entra). Nunca volver a "lista vacía = cualquiera" ni aceptar rangos enteros de un proveedor.
 
 > **`/biometric/adms-ingest` se monta antes que la vinculación biométrica** (`app.ts`). El router
 > de vinculación pide sesión a todo `/biometric` (`r.use(authGuard)`): montado primero, le

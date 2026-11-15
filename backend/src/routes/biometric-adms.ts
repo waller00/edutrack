@@ -6,6 +6,7 @@ import {
   processBiometricIngest,
 } from "../services/biometric-ingest-core.js";
 import { clientIp } from "../lib/client-ip.js";
+import { isSourceAllowed } from "../lib/allowed-sources.js";
 
 const r = Router();
 
@@ -47,7 +48,7 @@ r.post("/adms-ingest", async (req, res) => {
     return res.status(401).json({ message: "Credenciales de dispositivo inválidas" });
   }
 
-  if (device.allowedIps.length > 0 && !device.allowedIps.includes(requestIp)) {
+  if (device.allowedIps.length > 0 && !(await isSourceAllowed(device.allowedIps, requestIp))) {
     return res.status(403).json({ message: "IP de origen no permitida para este dispositivo" });
   }
 

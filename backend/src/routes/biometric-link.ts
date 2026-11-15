@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { isAllowedSourceEntry } from "../lib/allowed-sources.js";
 import { authGuard, requirePermission } from "../middlewares/auth.js";
 import { clientIpFromRequest } from "../services/audit-log.js";
 import {
@@ -27,7 +28,12 @@ const createLinkSchema = z.object({
 // Son la única barrera del protocolo iClock: una entrada mal escrita dejaría al reloj sin marcas
 // sin que nadie se entere, así que se rechaza al guardar.
 const allowedIpsSchema = z
-  .array(z.string().trim().ip({ message: "IP inválida en la lista de IPs permitidas" }))
+  .array(
+    z
+      .string()
+      .trim()
+      .refine(isAllowedSourceEntry, { message: "IP o nombre inválido en la lista de IPs permitidas" }),
+  )
   .max(20)
   .optional();
 

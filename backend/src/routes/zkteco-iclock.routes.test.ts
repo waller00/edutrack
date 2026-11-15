@@ -3,8 +3,9 @@ import request from "supertest";
 import express from "express";
 import zktecoIclockRoutes from "./zkteco-iclock.js";
 import { trustImmediatePrivateProxy } from "../lib/client-ip.js";
+import { clearAllowedSourceCache } from "../lib/allowed-sources.js";
 
-const { prismaMock, processMock, captureMock } = vi.hoisted(() => ({
+const { prismaMock, processMock, captureMock, lookupMock } = vi.hoisted(() => ({
   prismaMock: {
     biometricDevice: {
       findFirst: vi.fn(),
@@ -16,7 +17,11 @@ const { prismaMock, processMock, captureMock } = vi.hoisted(() => ({
   },
   processMock: vi.fn(),
   captureMock: vi.fn(),
+  lookupMock: vi.fn(),
 }));
+
+// El nombre DDNS de un reloj con IP dinámica se resuelve con el DNS: acá, simulado.
+vi.mock("node:dns/promises", () => ({ lookup: lookupMock }));
 
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../services/biometric-ingest-core.js", () => ({
@@ -41,6 +46,7 @@ function app() {
 describe("zkteco iclock routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearAllowedSourceCache();
     prismaMock.biometricDevice.update.mockResolvedValue({});
     prismaMock.biometricUserMapping.findFirst.mockResolvedValue({ id: "map-1" });
     captureMock.mockResolvedValue({ handled: false });
@@ -206,6 +212,41 @@ describe("zkteco iclock routes", () => {
       .set("X-Forwarded-For", "10.0.0.5")
       .send("1001\t2026-05-21 10:00:00\t0\t1\n");
     expect(fromDevice.status).toBe(200);
+    expect(processMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("con IP dinámica, acepta al reloj por su nombre DDNS y a nadie más", async () => {
+    findDeviceMock.mockResolvedValue({
+      id: "dev-1",
+      code: "F22-LOCAL-01",
+      name: "F22",
+      isActive: true,
+      secretHash: "x",
+      allowedIps: ["reloj.duckdns.org"],
+      timezone: "America/Montevideo",
+      admsSerial: "SN123",
+    });
+    lookupMock.mockResolvedValue([{ address: "190.64.10.20", family: 4 }]);
+    const proxied = express();
+    proxied.set("trust proxy", trustImmediatePrivateProxy);
+    proxied.use(express.text({ type: () => true, limit: "1mb" }));
+    proxied.use("/iclock", zktecoIclockRoutes);
+
+    const fromDevice = await request(proxied)
+      .post("/iclock/cdata?SN=SN123&table=ATTLOG")
+      .set("Content-Type", "text/plain")
+      .set("X-Forwarded-For", "190.64.10.20")
+      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+    expect(fromDevice.status).toBe(200);
+    expect(processMock).toHaveBeenCalledTimes(1);
+    expect(lookupMock).toHaveBeenCalledWith("reloj.duckdns.org", expect.objectContaining({ all: true }));
+
+    const other = await request(proxied)
+      .post("/iclock/cdata?SN=SN123&table=ATTLOG")
+      .set("Content-Type", "text/plain")
+      .set("X-Forwarded-For", "190.64.99.99")
+      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+    expect(other.status).toBe(403);
     expect(processMock).toHaveBeenCalledTimes(1);
   });
 

@@ -624,8 +624,10 @@ export default function AdminBiometricDevicesPanel() {
                       />
                       <p className="mt-1.5 text-xs text-slate-500">
                         Necesario para iClock: el reloj solo puede enviar marcas
-                        desde estas IPs (la IP pública del liceo). Vacío: no
-                        recibe marcas por iClock.
+                        desde estas IPs (la IP pública del liceo). Si esa IP
+                        cambia, poné el nombre que actualiza el router (por
+                        ejemplo, liceo.duckdns.org). Vacío: no recibe marcas por
+                        iClock.
                       </p>
                     </div>
                     {mode === 'edit' && (

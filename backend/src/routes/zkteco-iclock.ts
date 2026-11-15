@@ -11,6 +11,7 @@ import {
 } from "../services/biometric-ingest-core.js";
 import { tryCaptureBiometricLinkPunch } from "../services/biometric-link.js";
 import { clientIp } from "../lib/client-ip.js";
+import { isSourceAllowed } from "../lib/allowed-sources.js";
 
 const r = Router();
 
@@ -57,7 +58,8 @@ function touchDeviceSeen(deviceId: string) {
  * con el número de serie alcanzaba para inventar fichadas del personal desde internet.
  */
 function deviceIpAllowed(allowedIps: string[], requestIp: string) {
-  return requestIp !== "" && allowedIps.includes(requestIp);
+  // Además de IPs fijas, un nombre DDNS para el reloj de una red con IP dinámica.
+  return isSourceAllowed(allowedIps, requestIp);
 }
 
 /** GET/POST /iclock/cdata — registro y envío de fichadas (ATTLOG). */
@@ -85,7 +87,7 @@ r.all("/cdata", async (req, res) => {
     return;
   }
 
-  if (!deviceIpAllowed(device.allowedIps, requestIp)) {
+  if (!(await deviceIpAllowed(device.allowedIps, requestIp))) {
     console.warn(
       device.allowedIps.length === 0
         ? "[zkteco-iclock] lector sin IPs permitidas: cargalas en Administración > Lectores"
@@ -185,7 +187,7 @@ r.get("/getrequest", async (req, res) => {
   const device = await findBiometricDeviceByAdmsSn(sn);
   if (device) {
     // "Última conexión" sólo la marca el reloj de verdad, no cualquiera que conozca su serie.
-    if (deviceIpAllowed(device.allowedIps, requestIp)) touchDeviceSeen(device.id);
+    if (await deviceIpAllowed(device.allowedIps, requestIp)) touchDeviceSeen(device.id);
   } else {
     console.warn("[zkteco-iclock] getrequest sin dispositivo en BD", { sn, requestIp });
   }
@@ -199,7 +201,7 @@ r.all("/registry", async (req, res) => {
   if (sn) {
     const device = await findBiometricDeviceByAdmsSn(sn);
     if (!device) console.warn("[zkteco-iclock] registry sin dispositivo en BD", { sn });
-    else if (deviceIpAllowed(device.allowedIps, resolveRequestIp(req))) touchDeviceSeen(device.id);
+    else if (await deviceIpAllowed(device.allowedIps, resolveRequestIp(req))) touchDeviceSeen(device.id);
   }
   res.status(200).type("text/plain").send("OK");
 });
@@ -209,7 +211,7 @@ r.post("/devicecmd", async (req, res) => {
   const sn = getSerialNumber(req);
   if (sn) {
     const device = await findBiometricDeviceByAdmsSn(sn);
-    if (device && deviceIpAllowed(device.allowedIps, resolveRequestIp(req))) touchDeviceSeen(device.id);
+    if (device && (await deviceIpAllowed(device.allowedIps, resolveRequestIp(req)))) touchDeviceSeen(device.id);
   }
   res.status(200).type("text/plain").send("OK");
 });
