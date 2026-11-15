@@ -249,6 +249,15 @@ docker compose up -d --build auth  # rebuild solo el backend
 
 > **Las notas viven en `GradeBook*`, no en Moodle.** EduTrack es la fuente de verdad de las calificaciones; Moodle se **importa** y nunca se pisa. Los valores se guardan en centésimos como `Int` (un 8 es `800`), igual que `amountCents` — nunca `Float` ni `Decimal`.
 
+> **El liceo de prueba sigue funcionando después del seed** (`prisma/simulate-liceo.ts`). Sin él,
+> desde el corte de `seed-liceo-basico` nadie marca ni pasa lista, y Asistencia del personal (que
+> expande las clases) cuenta cada clase nueva como ausencia. El timer `edutrack-simulate-liceo`
+> (`deploy/systemd/install-simulate-liceo.sh`, cada 5 min) marca en el reloj, pasa listas, pone
+> faltas, suplencias, licencias y justificativos, con las probabilidades del seed. Sólo agrega lo
+> que ya pasó, con ids y azar derivados de cada ocurrencia (idempotente), y sólo a cuentas
+> `@liceo.test`: a una persona real nunca le pasa la lista ni le inventa faltas. Al volver a
+> sembrar, `SIM_EPOCH` (`/etc/edutrack/simulate-liceo.env`) pasa al día siguiente al corte nuevo.
+
 ---
 
 ## Integración Moodle

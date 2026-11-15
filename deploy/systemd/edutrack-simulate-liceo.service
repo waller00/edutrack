@@ -1,0 +1,12 @@
+[Unit]
+Description=EduTrack: operativa simulada del liceo de prueba
+Documentation=file:///root/edutrack/backend/prisma/simulate-liceo.ts
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/edutrack/simulate-liceo.env
+ExecStart=/usr/local/bin/edutrack-simulate-liceo.sh
+TimeoutStartSec=240
+Nice=10
