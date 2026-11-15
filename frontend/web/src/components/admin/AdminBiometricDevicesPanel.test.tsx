@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import AdminBiometricDevicesPanel from './AdminBiometricDevicesPanel'
+import AdminBiometricDevicesPanel, { allowedIpsLabel } from './AdminBiometricDevicesPanel'
 import { api } from '@/lib/api/client'
 
 vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
@@ -235,5 +235,13 @@ describe('AdminBiometricDevicesPanel', () => {
         name: 'Ver lector ZKTeco F22 Local',
       }),
     ).toBeInTheDocument()
+  })
+})
+
+describe('allowedIpsLabel', () => {
+  it('dice con palabras que * es cualquier IP', () => {
+    expect(allowedIpsLabel(['*'])).toBe('Cualquier IP: sólo lo distingue el número de serie')
+    expect(allowedIpsLabel(['190.64.10.20', 'liceo.duckdns.org'])).toBe('190.64.10.20, liceo.duckdns.org')
+    expect(allowedIpsLabel([])).toBe('Ninguna: no recibe marcas por iClock')
   })
 })

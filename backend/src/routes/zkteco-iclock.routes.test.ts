@@ -250,6 +250,32 @@ describe("zkteco iclock routes", () => {
     expect(processMock).toHaveBeenCalledTimes(1);
   });
 
+  it("con `*` el reloj entra desde cualquier red: sólo lo distingue el número de serie", async () => {
+    findDeviceMock.mockResolvedValue({
+      id: "dev-1",
+      code: "F22-LOCAL-01",
+      name: "F22",
+      isActive: true,
+      secretHash: "x",
+      allowedIps: ["*"],
+      timezone: "America/Montevideo",
+      admsSerial: "SN123",
+    });
+    const proxied = express();
+    proxied.set("trust proxy", trustImmediatePrivateProxy);
+    proxied.use(express.text({ type: () => true, limit: "1mb" }));
+    proxied.use("/iclock", zktecoIclockRoutes);
+
+    const res = await request(proxied)
+      .post("/iclock/cdata?SN=SN123&table=ATTLOG")
+      .set("Content-Type", "text/plain")
+      .set("X-Forwarded-For", "181.30.4.4")
+      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+    expect(res.status).toBe(200);
+    expect(processMock).toHaveBeenCalledTimes(1);
+    expect(lookupMock).not.toHaveBeenCalled();
+  });
+
   it("POST registry responde OK", async () => {
     const res = await request(app()).post("/iclock/registry?SN=SN123");
     expect(res.status).toBe(200);

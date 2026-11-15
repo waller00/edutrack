@@ -68,6 +68,15 @@ function toForm(device: BiometricDevice): DeviceForm {
   }
 }
 
+/** Lo que muestra el detalle: `*` es cualquier IP, y eso se dice con todas las letras. */
+export function allowedIpsLabel(allowedIps: string[]): string {
+  if (allowedIps.length === 0) return 'Ninguna: no recibe marcas por iClock'
+  if (allowedIps.some((ip) => ip.trim() === '*')) {
+    return 'Cualquier IP: sólo lo distingue el número de serie'
+  }
+  return allowedIps.join(', ')
+}
+
 function ipsFromText(value: string) {
   return value
     .split(/[\n,]/)
@@ -626,8 +635,10 @@ export default function AdminBiometricDevicesPanel() {
                         Necesario para iClock: el reloj solo puede enviar marcas
                         desde estas IPs (la IP pública del liceo). Si esa IP
                         cambia, poné el nombre que actualiza el router (por
-                        ejemplo, liceo.duckdns.org). Vacío: no recibe marcas por
-                        iClock.
+                        ejemplo, liceo.duckdns.org). Con * acepta cualquier IP y
+                        sólo lo distingue el número de serie, que está impreso en
+                        el equipo: dejalo para pruebas. Vacío: no recibe marcas
+                        por iClock.
                       </p>
                     </div>
                     {mode === 'edit' && (
@@ -760,9 +771,7 @@ export default function AdminBiometricDevicesPanel() {
                     <div>
                       <p className="text-xs text-slate-500">IPs permitidas</p>
                       <p className="mt-1 break-all text-sm text-slate-700">
-                        {selectedDevice.allowedIps.length
-                          ? selectedDevice.allowedIps.join(', ')
-                          : 'Ninguna: no recibe marcas por iClock'}
+                        {allowedIpsLabel(selectedDevice.allowedIps)}
                       </p>
                     </div>
                   </SettingsDetails>

@@ -172,6 +172,8 @@ docker compose up -d --build auth  # rebuild solo el backend
 > `allowedIps` lleva el nombre DDNS que actualiza el router (`lib/allowed-sources.ts`: se resuelve
 > al recibir el pedido, caché de 30 s y vuelve a resolver si la IP no coincide; si no resuelve, no
 > entra). Nunca volver a "lista vacía = cualquiera" ni aceptar rangos enteros de un proveedor.
+> `*` acepta cualquier IP (sólo el número de serie, impreso en el equipo, distingue al reloj): es
+> una decisión explícita de un lector de pruebas que cambia de red (el `F22-TEST-01`).
 > El reloj entra **directo por el puerto 8090** (`nginx.conf`, abierto también en el firewall de
 > DigitalOcean): sólo habla HTTP, y Cloudflare redirige todo HTTP a HTTPS. Ese server atiende
 > únicamente las rutas del reloj y pasa la IP de la conexión, nunca `CF-Connecting-IP`.

@@ -79,6 +79,14 @@ describe("isSourceAllowed", () => {
     expect(await isSourceAllowed(["casa.duckdns.org"], "167.56.136.162", resolver)).toBe(false);
   });
 
+  it("`*` acepta cualquier IP, pero no una vacía", async () => {
+    expect(await isSourceAllowed(["*"], "167.58.20.7", never)).toBe(true);
+    expect(await isSourceAllowed(["casa.duckdns.org", "*"], "2800:a4::1", never)).toBe(true);
+    expect(await isSourceAllowed(["*"], "", never)).toBe(false);
+    expect(isAllowedSourceEntry("*")).toBe(true);
+    expect(isAllowedSourceEntry("*.*")).toBe(false);
+  });
+
   it("ignora lo que no es IP ni nombre", async () => {
     expect(await isSourceAllowed(["cualquier cosa"], "167.56.136.162", never)).toBe(false);
   });

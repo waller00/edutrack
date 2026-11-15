@@ -9,7 +9,14 @@ import { isIP } from "node:net";
  * un nombre que el router mantiene apuntando a la IP de ese momento (DuckDNS, No-IP…). El nombre se
  * resuelve al recibir el pedido, con una caché corta: cuando el router lo actualiza, el reloj sigue
  * entrando sin tocar nada. Si no resuelve, no entra (falla cerrado).
+ *
+ * `*` acepta cualquier IP: el reloj queda distinguido sólo por su número de serie, que está impreso
+ * en el aparato. Es una decisión explícita de cada lector (un reloj de pruebas que cambia de red),
+ * nunca lo que significa una lista vacía.
  */
+
+/** Cualquier IP: sólo el número de serie distingue al reloj. */
+export const ANY_SOURCE = "*";
 
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i;
 
@@ -39,10 +46,14 @@ export function isHostnameEntry(value: string): boolean {
   return !isIP(entry) && HOSTNAME.test(entry);
 }
 
-/** Lo que se puede guardar en la lista: una IP o un nombre de host. */
+/** Lo que se puede guardar en la lista: una IP, un nombre de host o `*`. */
 export function isAllowedSourceEntry(value: string): boolean {
   const entry = value.trim();
-  return isIP(entry) !== 0 || HOSTNAME.test(entry);
+  return entry === ANY_SOURCE || isIP(entry) !== 0 || HOSTNAME.test(entry);
+}
+
+export function allowsAnySource(entries: readonly string[]): boolean {
+  return entries.some((entry) => entry.trim() === ANY_SOURCE);
 }
 
 async function resolveHost(hostname: string, resolver: Resolver, now: number, refresh: boolean): Promise<string[]> {
@@ -69,6 +80,7 @@ async function resolveHost(hostname: string, resolver: Resolver, now: number, re
 export async function isSourceAllowed(entries: readonly string[], requestIp: string, resolver: Resolver = defaultResolver, now = Date.now()): Promise<boolean> {
   const ip = normalizeIp(requestIp);
   if (!ip || isIP(ip) === 0) return false;
+  if (allowsAnySource(entries)) return true;
   const hostnames: string[] = [];
   for (const raw of entries) {
     const entry = raw.trim();
