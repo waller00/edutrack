@@ -670,6 +670,10 @@ model BiometricDevice {
   isActive     Boolean                @default(true)
   allowedIps   String[]               @default([])
   lastSeenAt   DateTime?
+  /// Última IP que llegó al endpoint (heartbeat o marca), para diagnóstico.
+  lastSourceIp String?                @db.VarChar(45)
+  /// Última IP desde la que se recibió un ATTLOG válido; base para alertar por IP nueva.
+  lastAttlogSourceIp String?          @db.VarChar(45)
   createdAt    DateTime               @default(now())
   updatedAt    DateTime               @updatedAt
   punches      BiometricPunch[]

@@ -82,7 +82,7 @@ app.use(accessLog());
 app.use(httpMetricsMiddleware);
 
 const iclockTextParser = express.text({
-  limit: "10mb",
+  limit: "256kb",
   type: (req) => !String(req.headers["content-type"] || "").includes("application/json"),
 });
 

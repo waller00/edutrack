@@ -179,7 +179,7 @@ docker compose up -d --build auth  # rebuild solo el backend
 > firewall del droplet (`/usr/local/sbin/edutrack-cf-firewall.sh`, fuera del repo) deja el 443 sólo
 > a Cloudflare y abre el 80 directo a lo que diga `/etc/edutrack/adms-allow.conf` (hoy
 > `0.0.0.0/0`: el reloj cambia de router); en nginx sólo las rutas del reloj del 80 no
-> exigen `$cf_ok` (con límite `reloj`, 60/min por IP): todo lo demás del 80 sin Cloudflare es 444. Por el dominio también llega: en Cloudflare "Always Use HTTPS" está **apagado**
+> exigen `$cf_ok` (con límite `reloj`, 20/min por IP, burst 5): todo lo demás del 80 sin Cloudflare es 444. El backend limita el cuerpo a 256 KB y a 500 ATTLOG por pedido, rechaza marcas futuras (>5 min) o de más de 30 días, y emite logs de una línea para Wazuh. Por el dominio también llega: en Cloudflare "Always Use HTTPS" está **apagado**
 > y una Single Redirect manda todo a HTTPS salvo `/iclock/*`, `/cdata`, `/getrequest`, `/registry`
 > y `/devicecmd`. Del 3/10 al 15/11 no llegó nada: la IP del liceo cambió y nginx empezó a exigir
 > `$cf_ok` en esas rutas.

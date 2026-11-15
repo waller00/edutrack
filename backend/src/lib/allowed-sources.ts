@@ -66,8 +66,8 @@ async function resolveHost(hostname: string, resolver: Resolver, now: number, re
     const addresses = (await resolver(key)).map(normalizeIp);
     cache.set(key, { addresses, at: now });
     return addresses;
-  } catch (error) {
-    console.warn("[allowed-sources] no se pudo resolver", { hostname: key, error: (error as Error)?.message });
+  } catch {
+    console.warn(`[allowed-sources] event=dns_error hostname=${key} result=denied reason=dns_error`);
     cache.set(key, { addresses: [], at: now });
     return [];
   }

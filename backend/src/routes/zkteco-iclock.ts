@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { DateTime } from "luxon";
 import {
   attlogStatusToPunchType,
   buildIclockOptionsAllResponse,
@@ -14,6 +15,23 @@ import { clientIp } from "../lib/client-ip.js";
 import { isSourceAllowed } from "../lib/allowed-sources.js";
 
 const r = Router();
+const MAX_ATTLOG_RECORDS = 500;
+const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const MAX_ATTLOG_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const ICLOCK_FIELDS = [
+  "event", "path", "method", "sn", "srcip", "table", "records",
+  "processed", "rejected", "result", "reason", "pin", "hour", "options",
+  "new_source_ip", "previous_ip",
+] as const;
+
+/** Log de una sola línea y campos estables para el decoder de Wazuh. */
+function logIclock(event: string, fields: Record<string, string | number | undefined> = {}) {
+  const values: Record<string, string | number | undefined> = { event, ...fields };
+  const line = ICLOCK_FIELDS
+    .map((key) => `${key}=${String(values[key] ?? "-").replace(/\s+/g, "_")}`)
+    .join(" ");
+  console.info(`[zkteco-iclock] ${line}`);
+}
 
 /** IP real del reloj: es lo que se compara contra `allowedIps`, así que no puede venir del cliente. */
 function resolveRequestIp(req: { ip?: string }) {
@@ -33,27 +51,29 @@ r.use((req, _res, next) => {
     next();
     return;
   }
-  const sn = getSerialNumber(req);
-  console.info("[zkteco-iclock] request", {
-    method: req.method,
+  logIclock("request", {
     path: req.path,
-    sn: sn || undefined,
-    requestIp: resolveRequestIp(req),
-    table: req.query.table,
-    options: req.query.options,
+    method: req.method,
+    sn: getSerialNumber(req) || undefined,
+    srcip: resolveRequestIp(req) || undefined,
+    table: String(req.query.table || "") || undefined,
+    options: String(req.query.options || "") || undefined,
   });
   next();
 });
 
-function touchDeviceSeen(deviceId: string) {
-  // Las consultas de Prisma son perezosas: sin `.then`/`.catch` no se mandan nunca. Con un `void`
-  // solo, "Última conexión" del lector no se actualizó desde que existe esta ruta.
+function touchDeviceSeen(deviceId: string, sn: string, srcip: string, attlog = false) {
+  // Las consultas de Prisma son perezosas: sin `.then`/`.catch` no se mandan nunca.
   void prisma.biometricDevice
     .update({
       where: { id: deviceId },
-      data: { lastSeenAt: new Date() },
+      data: {
+        lastSeenAt: new Date(),
+        lastSourceIp: srcip,
+        ...(attlog ? { lastAttlogSourceIp: srcip } : {}),
+      },
     })
-    .catch((error) => console.error("[zkteco-iclock] última conexión:", error));
+    .catch(() => logIclock("lastseen_error", { sn, srcip, result: "error", reason: "prisma" }));
 }
 
 /**
@@ -79,39 +99,46 @@ r.all("/cdata", async (req, res) => {
   const options = String(req.query.options || "").toLowerCase();
 
   if (req.method === "GET" && options === "all") {
-    console.info("[zkteco-iclock] options=all", { sn, requestIp });
+    logIclock("options_all", { path: "/iclock/cdata", method: req.method, sn, srcip: requestIp, result: "ok" });
     res.status(200).type("text/plain").send(buildIclockOptionsAllResponse(sn));
     return;
   }
 
   const device = await findBiometricDeviceByAdmsSn(sn);
   if (!device) {
-    console.warn("[zkteco-iclock] dispositivo no registrado", { sn, requestIp });
+    logIclock("device_unknown", { path: "/iclock/cdata", method: req.method, sn, srcip: requestIp, result: "denied", reason: "sn_unknown" });
     res.status(200).type("text/plain").send("OK");
     return;
   }
 
   if (!(await deviceIpAllowed(device.allowedIps, requestIp))) {
-    console.warn(
-      device.allowedIps.length === 0
-        ? "[zkteco-iclock] lector sin IPs permitidas: cargalas en Administración > Lectores"
-        : "[zkteco-iclock] IP no permitida",
-      { sn, requestIp },
+    logIclock(
+      device.allowedIps.length === 0 ? "no_allowed_ips" : "source_denied",
+      { path: "/iclock/cdata", method: req.method, sn, srcip: requestIp, result: "denied", reason: "source" },
     );
     res.status(403).type("text/plain").send("ERROR: IP not allowed");
     return;
   }
 
-  touchDeviceSeen(device.id);
+  touchDeviceSeen(device.id, sn, requestIp);
 
   if (table === "ATTLOG" && req.method === "POST") {
+    const previousAttlogIp = (device as typeof device & { lastAttlogSourceIp?: string | null }).lastAttlogSourceIp ?? "";
     const body =
       typeof req.body === "string"
         ? req.body
         : Buffer.isBuffer(req.body)
           ? req.body.toString("utf8")
           : "";
-    const records = parseAttlogBody(body, device.timezone);
+    const parsed = parseAttlogBody(body, device.timezone);
+    const now = Date.now();
+    const fresh = parsed.filter((row) => {
+      const at = row.occurredAt.getTime();
+      return at <= now + MAX_FUTURE_SKEW_MS && at >= now - MAX_ATTLOG_AGE_MS;
+    });
+    const records = fresh.slice(0, MAX_ATTLOG_RECORDS);
+    const rejected = parsed.length - records.length;
+    const hour = DateTime.now().setZone(device.timezone).toFormat("HH");
     let processed = 0;
 
     for (const row of records) {
@@ -129,25 +156,19 @@ r.all("/cdata", async (req, res) => {
         payload,
       });
       if (captured.handled) {
-        console.info("[zkteco-iclock] marca capturada para vinculación", {
-          sn,
-          pin: row.deviceUserId,
-          linkRequestId: captured.linkRequestId,
+        logIclock("link_capture", {
+          path: "/iclock/cdata", method: req.method, sn, srcip: requestIp,
+          table: "ATTLOG", pin: row.deviceUserId, result: "ok",
         });
         continue;
       }
       if ("reason" in captured && captured.reason === "PIN_TAKEN") {
-        console.warn("[zkteco-iclock] marca ignorada durante vinculación: PIN ya vinculado", {
-          sn,
-          pin: row.deviceUserId,
+        logIclock("pin_taken", {
+          path: "/iclock/cdata", method: req.method, sn, srcip: requestIp,
+          table: "ATTLOG", pin: row.deviceUserId, result: "ignored", reason: "pin_taken",
         });
         continue;
       }
-
-      const existingMapping = await prisma.biometricUserMapping.findFirst({
-        where: { deviceId: device.id, deviceUserId: row.deviceUserId, isActive: true },
-        select: { id: true },
-      });
 
       const result = await processBiometricIngest({
         deviceDbId: device.id,
@@ -160,11 +181,22 @@ r.all("/cdata", async (req, res) => {
       });
       if (result.ok && !result.duplicate) processed += 1;
       if (result.ok === false && result.reason === "NO_MAPPING") {
-        console.warn("[zkteco-iclock] sin mapeo", { sn, pin: row.deviceUserId });
+        logIclock("no_mapping", {
+          path: "/iclock/cdata", method: req.method, sn, srcip: requestIp,
+          table: "ATTLOG", pin: row.deviceUserId, result: "ignored", reason: "no_mapping",
+        });
       }
     }
 
-    console.info("[zkteco-iclock] ATTLOG", { sn, recibidas: records.length, procesadas: processed });
+    logIclock("attlog", {
+      path: "/iclock/cdata", method: req.method, sn, srcip: requestIp,
+      table: "ATTLOG", records: records.length, processed, hour,
+      result: "ok", reason: rejected > 0 ? "partial_rejected" : "-",
+      rejected,
+      new_source_ip: previousAttlogIp !== "" && previousAttlogIp !== requestIp ? "true" : "false",
+      previous_ip: previousAttlogIp || "-",
+    });
+    if (records.length > 0) touchDeviceSeen(device.id, sn, requestIp, true);
     // Se confirman los registros RECIBIDOS, no los procesados: devolver cuántos tenían PIN vinculado
     // le decía a quien prueba números qué PIN existen. El detalle queda en el log.
     res.status(200).type("text/plain").send(`OK:${records.length}`);
@@ -191,9 +223,12 @@ r.get("/getrequest", async (req, res) => {
   const device = await findBiometricDeviceByAdmsSn(sn);
   if (device) {
     // "Última conexión" sólo la marca el reloj de verdad, no cualquiera que conozca su serie.
-    if (await deviceIpAllowed(device.allowedIps, requestIp)) touchDeviceSeen(device.id);
+    if (await deviceIpAllowed(device.allowedIps, requestIp)) touchDeviceSeen(device.id, sn, requestIp);
   } else {
-    console.warn("[zkteco-iclock] getrequest sin dispositivo en BD", { sn, requestIp });
+    logIclock("getrequest_unknown", {
+      path: "/iclock/getrequest", method: req.method, sn, srcip: requestIp,
+      result: "ignored", reason: "sn_unknown",
+    });
   }
 
   res.status(200).type("text/plain").send("OK");
@@ -202,10 +237,22 @@ r.get("/getrequest", async (req, res) => {
 /** POST /iclock/registry — registro / capacidades del terminal. */
 r.all("/registry", async (req, res) => {
   const sn = getSerialNumber(req);
+  const requestIp = resolveRequestIp(req);
   if (sn) {
     const device = await findBiometricDeviceByAdmsSn(sn);
-    if (!device) console.warn("[zkteco-iclock] registry sin dispositivo en BD", { sn });
-    else if (await deviceIpAllowed(device.allowedIps, resolveRequestIp(req))) touchDeviceSeen(device.id);
+    if (!device) {
+      logIclock("registry_unknown", {
+        path: "/iclock/registry", method: req.method, sn, srcip: requestIp,
+        result: "ignored", reason: "sn_unknown",
+      });
+    } else if (await deviceIpAllowed(device.allowedIps, requestIp)) {
+      touchDeviceSeen(device.id, sn, requestIp);
+    } else {
+      logIclock("source_denied", {
+        path: "/iclock/registry", method: req.method, sn, srcip: requestIp,
+        result: "denied", reason: "source",
+      });
+    }
   }
   res.status(200).type("text/plain").send("OK");
 });
@@ -213,9 +260,22 @@ r.all("/registry", async (req, res) => {
 /** POST /iclock/devicecmd — confirmación de comandos remotos. */
 r.post("/devicecmd", async (req, res) => {
   const sn = getSerialNumber(req);
+  const requestIp = resolveRequestIp(req);
   if (sn) {
     const device = await findBiometricDeviceByAdmsSn(sn);
-    if (device && (await deviceIpAllowed(device.allowedIps, resolveRequestIp(req)))) touchDeviceSeen(device.id);
+    if (!device) {
+      logIclock("devicecmd_unknown", {
+        path: "/iclock/devicecmd", method: req.method, sn, srcip: requestIp,
+        result: "ignored", reason: "sn_unknown",
+      });
+    } else if (await deviceIpAllowed(device.allowedIps, requestIp)) {
+      touchDeviceSeen(device.id, sn, requestIp);
+    } else {
+      logIclock("source_denied", {
+        path: "/iclock/devicecmd", method: req.method, sn, srcip: requestIp,
+        result: "denied", reason: "source",
+      });
+    }
   }
   res.status(200).type("text/plain").send("OK");
 });

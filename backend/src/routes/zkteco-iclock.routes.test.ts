@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DateTime } from "luxon";
 import request from "supertest";
 import express from "express";
 import zktecoIclockRoutes from "./zkteco-iclock.js";
 import { trustImmediatePrivateProxy } from "../lib/client-ip.js";
 import { clearAllowedSourceCache } from "../lib/allowed-sources.js";
+
+const ATTLOG_TIME = DateTime.now().setZone("America/Montevideo").minus({ days: 1 }).toFormat("yyyy-LL-dd HH:mm:ss");
 
 const { prismaMock, processMock, captureMock, lookupMock } = vi.hoisted(() => ({
   prismaMock: {
@@ -103,7 +106,7 @@ describe("zkteco iclock routes", () => {
     const res = await request(app())
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
 
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/^OK/);
@@ -119,7 +122,7 @@ describe("zkteco iclock routes", () => {
     const res = await request(app())
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
 
     expect(res.status).toBe(200);
     expect(res.text).toBe("OK:1");
@@ -131,7 +134,7 @@ describe("zkteco iclock routes", () => {
     const res = await request(app())
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
 
     expect(res.status).toBe(200);
     expect(res.text).toBe("OK:1");
@@ -149,7 +152,7 @@ describe("zkteco iclock routes", () => {
     const res = await request(app())
       .post("/iclock/cdata?SN=UNKNOWN&table=ATTLOG")
       .set("Content-Type", "text/plain")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(res.status).toBe(200);
     expect(res.text).toBe("OK");
     expect(processMock).not.toHaveBeenCalled();
@@ -169,7 +172,7 @@ describe("zkteco iclock routes", () => {
     const res = await request(app())
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(res.status).toBe(403);
     expect(processMock).not.toHaveBeenCalled();
 
@@ -193,7 +196,7 @@ describe("zkteco iclock routes", () => {
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
       .set("X-Forwarded-For", "192.168.1.6")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(res.status).toBe(403);
     expect(res.text).toContain("IP not allowed");
   });
@@ -219,7 +222,7 @@ describe("zkteco iclock routes", () => {
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
       .set("X-Forwarded-For", "10.0.0.5, 190.64.10.20")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(res.status).toBe(403);
     expect(processMock).not.toHaveBeenCalled();
 
@@ -227,7 +230,7 @@ describe("zkteco iclock routes", () => {
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
       .set("X-Forwarded-For", "10.0.0.5")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(fromDevice.status).toBe(200);
     expect(processMock).toHaveBeenCalledTimes(1);
   });
@@ -253,7 +256,7 @@ describe("zkteco iclock routes", () => {
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
       .set("X-Forwarded-For", "190.64.10.20")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(fromDevice.status).toBe(200);
     expect(processMock).toHaveBeenCalledTimes(1);
     expect(lookupMock).toHaveBeenCalledWith("reloj.duckdns.org", expect.objectContaining({ all: true }));
@@ -262,7 +265,7 @@ describe("zkteco iclock routes", () => {
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
       .set("X-Forwarded-For", "190.64.99.99")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(other.status).toBe(403);
     expect(processMock).toHaveBeenCalledTimes(1);
   });
@@ -287,7 +290,7 @@ describe("zkteco iclock routes", () => {
       .post("/iclock/cdata?SN=SN123&table=ATTLOG")
       .set("Content-Type", "text/plain")
       .set("X-Forwarded-For", "181.30.4.4")
-      .send("1001\t2026-05-21 10:00:00\t0\t1\n");
+      .send(`1001\t${ATTLOG_TIME}\t0\t1\n`);
     expect(res.status).toBe(200);
     expect(processMock).toHaveBeenCalledTimes(1);
     expect(lookupMock).not.toHaveBeenCalled();
