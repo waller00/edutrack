@@ -31,6 +31,8 @@ const { prismaMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
+const { ownerMock } = vi.hoisted(() => ({ ownerMock: vi.fn() }));
+vi.mock("../services/gradebook/scope-owner.js", () => ({ findGradeBookOwner: ownerMock }));
 vi.mock("../services/school-year-service.js", () => ({
   getActiveSchoolYearId: vi.fn().mockResolvedValue("sy-default"),
   resolveSchoolYearIdForList: vi.fn().mockResolvedValue("sy-default"),
@@ -1715,6 +1717,28 @@ describe("events routes (prisma mock)", () => {
         .delete("/events/ev-rec/occurrences/2099-06-20")
         .set("Authorization", `Bearer ${adminTok2()}`);
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe("GET /events/gradebook-owner", () => {
+    const q = "courseId=11111111-1111-4111-8111-111111111111&subjectId=22222222-2222-4222-8222-222222222222&assignedUserId=33333333-3333-4333-8333-333333333333";
+    const admin = () => signAccessToken({ sub: "admin-1", email: "a@a.com", role: "ADMIN" });
+
+    it("dice de quién es la libreta, en el ciclo activo", async () => {
+      ownerMock.mockResolvedValue({ gradeBookId: "gb-1", teacherName: "Mariana Machado", subjectName: "Biología", courseName: "7 EBI", teacherUserId: "m" });
+      const res = await request(app()).get(`/events/gradebook-owner?${q}`).set("Authorization", `Bearer ${admin()}`);
+      expect(res.status).toBe(200);
+      expect(res.body.owner).toMatchObject({ gradeBookId: "gb-1", teacherName: "Mariana Machado" });
+      expect(ownerMock).toHaveBeenCalledWith(expect.objectContaining({ schoolYearId: "sy-default", teacherUserId: "33333333-3333-4333-8333-333333333333" }));
+    });
+
+    it("400 sin curso o asignatura, y 500 sin detalle interno", async () => {
+      expect((await request(app()).get("/events/gradebook-owner").set("Authorization", `Bearer ${admin()}`)).status).toBe(400);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      ownerMock.mockRejectedValue(new Error("relation does not exist"));
+      const res = await request(app()).get(`/events/gradebook-owner?${q}`).set("Authorization", `Bearer ${admin()}`);
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ message: "Error interno del servidor" });
     });
   });
 });

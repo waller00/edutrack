@@ -37,6 +37,7 @@ import {
   isUruguayWallDateTimeInPast,
 } from '@/lib/forms/datetime-uy'
 import SubstitutionModal, { type SubstitutionModalEvent } from '@/components/admin/SubstitutionModal'
+import GradeBookOwnerDialog, { type GradeBookOwner } from '@/components/admin/GradeBookOwnerDialog'
 import OccurrenceRollCallBox from '@/components/admin/events/OccurrenceRollCallBox'
 import { useOptionalAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
@@ -463,6 +464,20 @@ function getEventEndDateInputValue(event: Event) {
   return getEventDateInputValue(event.endDate) || getEventDateInputValue(event.startDate)
 }
 
+function userDisplayName(user: { username?: string | null; name?: string | null } | undefined): string {
+  return user?.name || user?.username || 'el docente nuevo'
+}
+
+function maxYmd(a: string, b: string): string {
+  return a > b ? a : b
+}
+
+/** Hasta cuándo va la suplencia por defecto: el fin de la repetición elegida, o el día del evento. */
+function substitutionDefaultEnd(event: { isRecurring: boolean; startDate: string; recurrenceEnd?: string }, rangeMode: string): string {
+  if (!event.isRecurring) return event.startDate
+  return rangeMode === 'school_year' ? '' : event.recurrenceEnd ?? ''
+}
+
 function eventScheduleKey(startDate: string, startTime?: string | null): string {
   return `${getEventDateInputValue(startDate)}|${formatClockHhMmInUruguayFromIso(startTime ?? undefined)}`
 }
@@ -710,6 +725,10 @@ function AdminEventsContent() {
   const [selectedRole, setSelectedRole] = useState<RoleOption>('')
   const [portalReady, setPortalReady] = useState(false)
   const [substitutionEvent, setSubstitutionEvent] = useState<SubstitutionModalEvent | null>(null)
+  /** Clase nueva cuya libreta ya es de otro docente: reemplazar o suplencia (`GradeBookOwnerDialog`). */
+  const [ownerPrompt, setOwnerPrompt] = useState<{ owner: GradeBookOwner; eventData: Record<string, unknown> } | null>(null)
+  const [ownerPromptPending, setOwnerPromptPending] = useState(false)
+  const [ownerPromptError, setOwnerPromptError] = useState('')
   const [substitutionInitialDate, setSubstitutionInitialDate] = useState<string | undefined>(undefined)
   /** Tras "Prever ausencia": ofrece (opcional) marcar la suplencia de esa ocurrencia. */
   const [substitutionPrompt, setSubstitutionPrompt] = useState<{ event: Event; ymd: string } | null>(null)
@@ -1180,17 +1199,80 @@ function AdminEventsContent() {
         eventData.subjectId = newEvent.subjectId
       }
 
-      const created = await api<{ warning?: string }>(withSchoolYear('/events/', coursePickerQuery), {
-        method: 'POST',
-        body: JSON.stringify(eventData),
-      })
-
-      setMessage(created?.warning ? `✅ Actividad creada. ⚠️ ${created.warning}` : '✅ Actividad creada correctamente')
-      await loadEvents()
-      setCreating(false)
-      resetCreateForm()
+      // Una clase de un grupo y asignatura cuya libreta ya es de otro docente: se pregunta antes
+      // si reemplazarlo o cubrirlo como suplencia.
+      const owner = await findGradeBookOwner()
+      if (owner) {
+        setOwnerPrompt({ owner, eventData })
+        return
+      }
+      await postEvent(eventData)
     } catch (error: unknown) {
       setCreateModalError(getApiErrorDetail(error))
+    }
+  }
+
+  async function findGradeBookOwner(): Promise<GradeBookOwner | null> {
+    if (newEvent.type !== 'CLASE' || !newEvent.courseId || !newEvent.subjectId || !newEvent.assignedUserId) return null
+    const query = new URLSearchParams({ courseId: newEvent.courseId, subjectId: newEvent.subjectId, assignedUserId: newEvent.assignedUserId })
+    if (newEvent.orientationId) query.set('orientationId', newEvent.orientationId)
+    if (newEvent.courseOrientationId) query.set('courseOrientationId', newEvent.courseOrientationId)
+    try {
+      const res = await api<{ owner: GradeBookOwner | null }>(withSchoolYear(`/events/gradebook-owner?${query}`, coursePickerQuery))
+      return res?.owner ?? null
+    } catch {
+      // Si no se puede consultar, se crea como siempre: la provisión decide igual.
+      return null
+    }
+  }
+
+  async function postEvent(eventData: Record<string, unknown>) {
+    const created = await api<{ warning?: string }>(withSchoolYear('/events/', coursePickerQuery), {
+      method: 'POST',
+      body: JSON.stringify(eventData),
+    })
+    setMessage(created?.warning ? `✅ Actividad creada. ⚠️ ${created.warning}` : '✅ Actividad creada correctamente')
+    await loadEvents()
+    setCreating(false)
+    resetCreateForm()
+  }
+
+  function closeOwnerPrompt() {
+    setOwnerPrompt(null)
+    setOwnerPromptError('')
+  }
+
+  async function replaceGradeBookOwner() {
+    if (!ownerPrompt) return
+    setOwnerPromptPending(true)
+    try {
+      await postEvent(ownerPrompt.eventData)
+      closeOwnerPrompt()
+    } catch (error: unknown) {
+      setOwnerPromptError(getApiErrorDetail(error))
+    } finally {
+      setOwnerPromptPending(false)
+    }
+  }
+
+  async function substituteGradeBookOwner(range: { from: string; to: string }) {
+    if (!ownerPrompt) return
+    setOwnerPromptPending(true)
+    try {
+      const res = await api<{ created: number; skipped: number }>('/substitutions/period', {
+        method: 'POST',
+        body: JSON.stringify({ gradeBookId: ownerPrompt.owner.gradeBookId, substituteUserId: newEvent.assignedUserId, ...range, reason: 'Suplencia' }),
+      })
+      const { owner } = ownerPrompt
+      setMessage(`✅ Suplencia registrada: ${res.created} ${res.created === 1 ? 'clase' : 'clases'} de ${owner.subjectName} · ${owner.courseName}.`)
+      closeOwnerPrompt()
+      setCreating(false)
+      resetCreateForm()
+      await loadEvents()
+    } catch (error: unknown) {
+      setOwnerPromptError(getApiErrorDetail(error))
+    } finally {
+      setOwnerPromptPending(false)
     }
   }
 
@@ -1930,6 +2012,20 @@ function AdminEventsContent() {
               </div>
             </div>
           </div>
+        ) : null}
+
+        {ownerPrompt ? (
+          <GradeBookOwnerDialog
+            owner={ownerPrompt.owner}
+            newTeacherName={userDisplayName(users.find((u) => u.id === newEvent.assignedUserId))}
+            defaultFrom={maxYmd(newEvent.startDate, getTodayYmdInUruguay())}
+            defaultTo={substitutionDefaultEnd(newEvent, recurrenceRangeMode)}
+            pending={ownerPromptPending}
+            error={ownerPromptError}
+            onReplace={() => void replaceGradeBookOwner()}
+            onSubstitute={(range) => void substituteGradeBookOwner(range)}
+            onCancel={closeOwnerPrompt}
+          />
         ) : null}
 
         {substitutionEvent ? (

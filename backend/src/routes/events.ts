@@ -35,6 +35,7 @@ import { findNonWorkingDayForDate } from '../services/non-working-days.js';
 import { conflictKindBetween, findEventOverlapConflict, type EventSchedule } from '../services/events/event-overlap.js';
 import { hasUpcomingWeeklyOccurrence, isEventStartInPast, isMovingEventStartToPast, splitEventDefinitionForEdit, todayUruguayYmd, ymdInUruguay } from '../services/events/event-versioning.js';
 import { resolveOccurrenceInstant } from '../services/events/occurrence-instant.js';
+import { findGradeBookOwner } from '../services/gradebook/scope-owner.js';
 
 const r = Router();
 
@@ -953,6 +954,40 @@ r.post('/', authGuard, requirePermission('events.create'), async (req, res) => {
 });
 
 // Obtener eventos del usuario actual
+const gradeBookOwnerQuery = z.object({
+  courseId: z.string().uuid(),
+  subjectId: z.string().uuid(),
+  orientationId: z.string().uuid().optional(),
+  courseOrientationId: z.string().uuid().optional(),
+  assignedUserId: z.string().uuid().optional(),
+  schoolYearId: z.string().uuid().optional(),
+})
+
+/**
+ * Antes de crear una clase: si la libreta de ese grupo y asignatura ya es de otro docente, la
+ * pantalla pregunta si reemplazarlo o cubrirlo como suplencia (`findGradeBookOwner`).
+ */
+r.get('/gradebook-owner', authGuard, requirePermission('events.create'), async (req, res) => {
+  const parsed = gradeBookOwnerQuery.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors })
+  try {
+    const schoolYearId = parsed.data.schoolYearId ?? (await getActiveSchoolYearId(prisma))
+    if (!schoolYearId) return res.json({ owner: null })
+    const owner = await findGradeBookOwner({
+      schoolYearId,
+      courseId: parsed.data.courseId,
+      subjectId: parsed.data.subjectId,
+      orientationId: parsed.data.orientationId,
+      courseOrientationId: parsed.data.courseOrientationId,
+      teacherUserId: parsed.data.assignedUserId,
+    })
+    return res.json({ owner })
+  } catch (error) {
+    console.error('Error consultando el titular de la libreta:', error)
+    return res.status(500).json({ message: 'Error interno del servidor' })
+  }
+})
+
 r.get('/my-events', authGuard, requirePermission('events.read'), async (req, res) => {
   try {
     const user = req.user;

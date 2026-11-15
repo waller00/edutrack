@@ -497,6 +497,86 @@ describe('AdminEvents', () => {
   })
 })
 
+describe('AdminEvents: la libreta de la clase ya es de otro docente', () => {
+  const OWNER = { gradeBookId: 'gb-1', teacherName: 'Mariana Machado', subjectName: 'Biología', courseName: '7 EBI' }
+
+  beforeEach(() => {
+    mockedApi.mockReset()
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = String(url)
+      if (u.includes('events/all')) return { total: 0, page: 1, pageSize: 20, data: [] }
+      if (u.includes('admin/users')) return { data: [{ id: 't1', name: 'Jorge Marrero', username: 'jorge', email: 'j@b.com', role: 'TEACHER' }] }
+      if (u.startsWith('/courses/c7/subjects')) return [{ id: 'bio', name: 'Biología', code: null }]
+      if (u.startsWith('/courses/c7/orientations')) return []
+      if (u.startsWith('/courses')) return [{ id: 'c7', name: '7 EBI', code: '7', isActive: true }]
+      if (u.startsWith('/events/gradebook-owner')) return { owner: OWNER }
+      if (u === '/substitutions/period' && init?.method === 'POST') return { created: 4, skipped: 0 }
+      if (u === '/events/' && init?.method === 'POST') return {}
+      return {}
+    })
+  })
+
+  async function fillClass() {
+    render(<AdminEvents />)
+    await screen.findByText('No hay actividades')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nueva actividad' })[0])
+    const modal = screen.getByTestId('create-event-modal')
+    fireEvent.change(modal.querySelector('#new-event-perfil-de-la-persona')!, { target: { value: 'TEACHER' } })
+    await waitFor(() => expect(modal.querySelector('#new-event-asignado-a')).not.toBeDisabled())
+    fireEvent.change(modal.querySelector('#new-event-tipo')!, { target: { value: 'CLASE' } })
+    fireEvent.change(modal.querySelector('#new-event-asignado-a')!, { target: { value: 't1' } })
+    await waitFor(() => expect(modal.querySelector('#new-event-curso-opcional option[value="c7"]')).not.toBeNull())
+    fireEvent.change(modal.querySelector('#new-event-curso-opcional')!, { target: { value: 'c7' } })
+    await waitFor(() => expect(modal.querySelector('#new-event-asignatura-opcional option[value="bio"]')).not.toBeNull())
+    fireEvent.change(modal.querySelector('#new-event-asignatura-opcional')!, { target: { value: 'bio' } })
+    fireEvent.change(within(modal).getByPlaceholderText('Ej: Turno matutino'), { target: { value: 'Biología 7' } })
+    fireEvent.change(modal.querySelector('input[type="date"]')!, { target: { value: '2099-06-15' } })
+    fireEvent.change(within(modal).getByTestId('create-event-start-h'), { target: { value: '10' } })
+    fireEvent.change(within(modal).getByTestId('create-event-start-m'), { target: { value: '00' } })
+    fireEvent.change(within(modal).getByTestId('create-event-end-h'), { target: { value: '11' } })
+    fireEvent.change(within(modal).getByTestId('create-event-end-m'), { target: { value: '00' } })
+    const crear = screen.getAllByRole('button', { name: 'Nueva actividad' })
+    fireEvent.click(crear[crear.length - 1])
+    return screen.findByRole('dialog', { name: 'Esta libreta ya tiene titular' })
+  }
+
+  it('pregunta antes de crear, y al reemplazar crea la clase', async () => {
+    await fillClass()
+    expect(mockedApi).toHaveBeenCalledWith(expect.stringContaining('/events/gradebook-owner?courseId=c7&subjectId=bio&assignedUserId=t1'))
+    expect(mockedApi).not.toHaveBeenCalledWith('/events/', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Reemplazar' }))
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/events/', expect.objectContaining({ method: 'POST' })))
+  })
+
+  it('como suplencia no crea otra clase: cubre las del titular', async () => {
+    await fillClass()
+    fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar suplencia' }))
+    await waitFor(() =>
+      expect(mockedApi).toHaveBeenCalledWith(
+        '/substitutions/period',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ gradeBookId: 'gb-1', substituteUserId: 't1', from: '2099-06-15', to: '2099-06-15', reason: 'Suplencia' }) }),
+      ),
+    )
+    expect(await screen.findByText(/Suplencia registrada: 4 clases de Biología · 7 EBI/)).toBeInTheDocument()
+    expect(mockedApi).not.toHaveBeenCalledWith('/events/', expect.anything())
+  })
+
+  it('si la suplencia falla, el error queda en el diálogo', async () => {
+    const base = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url) === '/substitutions/period') throw new Error('El titular no tiene clases de esta libreta en esas fechas')
+      return base(url, init)
+    })
+    const dialog = await fillClass()
+    fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar suplencia' }))
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Esta libreta ya tiene titular' })).toBeNull())
+  })
+})
+
 it('un perfil que consulta agenda no ve creación, importación ni cambios en las actividades', async () => {
   vi.mocked(useOptionalAuth).mockReturnValue({ me: { role: 'CONSULTA', permissions: [{ id: 'events.read', scope: 'all' }] }, loading: false, error: false, refresh: vi.fn() })
   mockedApi.mockImplementation(async (url) => url.includes('events/all') ? { total: 1, data: [baseEvent] } as never : { data: [] } as never)

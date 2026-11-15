@@ -23,6 +23,8 @@ const { prismaMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
+const { periodMock } = vi.hoisted(() => ({ periodMock: vi.fn() }));
+vi.mock("../services/gradebook-substitution.js", () => ({ createGradeBookSubstitution: periodMock }));
 vi.mock("../services/non-working-days.js", () => ({
   findNonWorkingDayForDate: vi.fn().mockResolvedValue(null),
   findNonWorkingDayForInstant: vi.fn().mockResolvedValue(null),
@@ -169,5 +171,33 @@ describe("substitutions routes", () => {
         }),
       }),
     );
+  });
+
+  describe("POST /substitutions/period", () => {
+    const body = { gradeBookId: "11111111-1111-4111-8111-111111111111", substituteUserId: "22222222-2222-4222-8222-222222222222", from: "2026-11-16", to: "2026-11-27" };
+
+    it("cubre las clases del titular en el período (motivo por defecto: Suplencia)", async () => {
+      periodMock.mockResolvedValue({ created: 4, skipped: 0, first: "2026-11-17", last: "2026-11-26" });
+      const res = await request(app()).post("/substitutions/period").set("Authorization", `Bearer ${tok()}`).send(body);
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ created: 4 });
+      expect(periodMock).toHaveBeenCalledWith(expect.objectContaining({ ...body, reason: "Suplencia", actorUserId: "admin-1" }));
+    });
+
+    it("400 con datos incompletos y el error de negocio con su texto", async () => {
+      expect((await request(app()).post("/substitutions/period").set("Authorization", `Bearer ${tok()}`).send({ from: "2026-11-16" })).status).toBe(400);
+      const { SubstitutionError } = await import("../services/substitution-occurrence.js");
+      periodMock.mockRejectedValue(new SubstitutionError("El titular no tiene clases de esta libreta en esas fechas", 400, "NO_CLASSES"));
+      const res = await request(app()).post("/substitutions/period").set("Authorization", `Bearer ${tok()}`).send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("NO_CLASSES");
+    });
+
+    it("un docente no la registra", async () => {
+      const teacher = signAccessToken({ sub: "t1", email: "t@t.com", role: "TEACHER" });
+      const res = await request(app()).post("/substitutions/period").set("Authorization", `Bearer ${teacher}`).send(body);
+      expect(res.status).toBe(403);
+      expect(periodMock).not.toHaveBeenCalled();
+    });
   });
 });

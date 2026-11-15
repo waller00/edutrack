@@ -440,6 +440,12 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > `{ substitute: true }`, y si muestra evaluaciones las filtra con `ownWorkFilter`. El titular ve las
 > notas del suplente marcadas "Suplente: Nombre" (`author.isSubstitute`) y las puede corregir.
 
+> **Una clase nueva de un grupo y asignatura cuya libreta es de otro docente se pregunta antes**
+> (`GET /events/gradebook-owner`, `GradeBookOwnerDialog`): «Reemplazar» crea la clase y la libreta
+> pasa entera al nuevo en la próxima provisión; «Suplencia» no crea clase: `POST /substitutions/period`
+> (`services/gradebook-substitution.ts`) cubre cada clase del titular entre dos fechas con
+> `createSubstitution`, y los dos usan la libreta (el suplente hasta 7 días después).
+
 > **Exportar libretas y boletines es `gradebook.export`, no `exports.create`.** `exports.create`
 > con alcance `all` abre también `/exports`: asistencia del personal y novedades de sueldos. Sólo
 > Administración y Secretaría lo tienen; Dirección y Adscripción exportan libretas con

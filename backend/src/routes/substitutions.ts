@@ -6,6 +6,7 @@ import {
   deleteSubstitution,
   listSubstitutions,
 } from "../services/substitutions.js";
+import { createGradeBookSubstitution } from "../services/gradebook-substitution.js";
 
 const r = Router();
 
@@ -69,6 +70,38 @@ r.post("/", authGuard, requirePermission("events.update", "all"), async (req, re
     return res.status(201).json({ substitution, message: "Suplencia registrada correctamente" });
   } catch (error: any) {
     console.error("Error registrando suplencia:", error);
+    return substitutionError(res, error);
+  }
+});
+
+const periodSchema = z.object({
+  gradeBookId: z.string().uuid(),
+  substituteUserId: z.string().uuid(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().trim().min(1).max(200).default("Suplencia"),
+});
+
+/** Suplencia de una libreta por un período: cubre todas las clases del titular entre dos fechas. */
+r.post("/period", authGuard, requirePermission("events.update", "all"), async (req, res) => {
+  try {
+    const parsed = periodSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: "Datos inválidos", errors: parsed.error.errors });
+    }
+    const { gradeBookId, substituteUserId, from, to, reason } = parsed.data;
+    const result = await createGradeBookSubstitution({
+      gradeBookId,
+      substituteUserId,
+      from,
+      to,
+      reason,
+      actorUserId: req.user?.id ?? req.user?.sub ?? null,
+      req,
+    });
+    return res.status(201).json(result);
+  } catch (error: any) {
+    if (!error?.statusCode) console.error("Error registrando suplencia por período:", error);
     return substitutionError(res, error);
   }
 });
