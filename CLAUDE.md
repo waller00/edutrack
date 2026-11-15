@@ -174,9 +174,10 @@ docker compose up -d --build auth  # rebuild solo el backend
 > entra). Nunca volver a "lista vacía = cualquiera" ni aceptar rangos enteros de un proveedor.
 > `*` acepta cualquier IP (sólo el número de serie, impreso en el equipo, distingue al reloj): es
 > una decisión explícita de un lector de pruebas que cambia de red (el `F22-TEST-01`).
-> El reloj entra **directo por el puerto 8090** (`nginx.conf`, abierto también en el firewall de
-> DigitalOcean): sólo habla HTTP, y Cloudflare redirige todo HTTP a HTTPS. Ese server atiende
-> únicamente las rutas del reloj y pasa la IP de la conexión, nunca `CF-Connecting-IP`.
+> El reloj sólo habla HTTP y entra por Cloudflare en el 80: en la zona, "Always Use HTTPS" está
+> **apagado** y una Single Redirect manda todo a HTTPS salvo `/iclock/*`, `/cdata`, `/getrequest`,
+> `/registry` y `/devicecmd`. Volver a prender "Always Use HTTPS" deja a los relojes sin marcas
+> (el F22 no sigue el 301: pasó del 3/10 al 15/11 sin que llegara nada).
 
 > **`/biometric/adms-ingest` se monta antes que la vinculación biométrica** (`app.ts`). El router
 > de vinculación pide sesión a todo `/biometric` (`r.use(authGuard)`): montado primero, le
