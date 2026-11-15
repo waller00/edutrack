@@ -12,7 +12,6 @@ const MOTIVES: { id: RiskMotive; label: string }[] = [
   { id: '', label: 'Todos los motivos' },
   { id: 'notas', label: 'Por notas' },
   { id: 'faltas', label: 'Por faltas' },
-  { id: 'ambos', label: 'Por notas y faltas' },
 ]
 
 /** Cada motivo con su icono y su texto: el color nunca es lo único que lo dice (RNF 7.2). */

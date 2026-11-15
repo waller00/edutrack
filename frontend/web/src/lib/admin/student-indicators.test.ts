@@ -170,13 +170,13 @@ describe('quién necesita atención', () => {
     expect(ids('')).toEqual(['n', 'f', 'a'])
     expect(ids('notas')).toEqual(['n', 'a'])
     expect(ids('faltas')).toEqual(['f', 'a'])
-    expect(ids('ambos')).toEqual(['a'])
     expect(ids('', '8 EBI')).toEqual(['f'])
     expect(ids('', '', 'ambos')).toEqual(['a'])
   })
 
   it('un motivo desconocido en la URL es "todos"', () => {
-    expect(parseMotive('ambos')).toBe('ambos')
+    // Un enlace viejo con "por notas y faltas" abre con todos.
+    expect(parseMotive('ambos')).toBe('')
     expect(parseMotive('cualquiera')).toBe('')
     expect(parseMotive(null)).toBe('')
   })

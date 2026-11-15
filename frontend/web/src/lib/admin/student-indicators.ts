@@ -166,16 +166,16 @@ export type RiskResponse = {
   rows: RiskRow[]
 }
 
-export type RiskMotive = '' | 'notas' | 'faltas' | 'ambos'
+/** Sin motivo son todos: "por notas y faltas" no se ofrece, porque "todos" ya los incluye. */
+export type RiskMotive = '' | 'notas' | 'faltas'
 
 export function parseMotive(value: string | null | undefined): RiskMotive {
-  return value === 'notas' || value === 'faltas' || value === 'ambos' ? value : ''
+  return value === 'notas' || value === 'faltas' ? value : ''
 }
 
 function matchesMotive(row: RiskRow, motive: RiskMotive): boolean {
   if (motive === 'notas') return row.families.includes('NOTAS')
   if (motive === 'faltas') return row.families.includes('FALTAS')
-  if (motive === 'ambos') return row.families.length === 2
   return true
 }
 
