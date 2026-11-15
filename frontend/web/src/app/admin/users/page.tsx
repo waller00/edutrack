@@ -48,6 +48,7 @@ import {
 } from 'lucide-react'
 import ScrollRegion from '@/components/common/ScrollRegion'
 import ModuleHeader from '@/components/common/ModuleHeader'
+import { deactivationConfirmMessage, deactivationNotice, type DeactivationImpact } from '@/lib/admin/deactivation'
 
 type Notice = { text: string; tone: 'success' | 'error' }
 
@@ -185,9 +186,11 @@ function AdminUsersPageContent() {
       return
     }
     const changes = buildAdminUserEditChanges(editOrig, edit)
-    const proceed = confirm(
-      changes.length ? `Confirmar cambios:\n - ${changes.join('\n - ')}` : 'No hay cambios. ¿Guardar igualmente?',
-    )
+    // Pasarlo a inactivo desde la ficha también es una baja: se explica igual.
+    const deactivating = Boolean(editOrig?.isActive) && edit.isActive === false
+    const proceed = deactivating
+      ? await confirmDeactivation(edit)
+      : confirm(changes.length ? `Confirmar cambios:\n - ${changes.join('\n - ')}` : 'No hay cambios. ¿Guardar igualmente?')
     if (!proceed) return
 
     setSaving(true)
@@ -316,12 +319,23 @@ function AdminUsersPageContent() {
     }
   }
 
+  /** La baja dice antes qué se conserva y qué se cancela, con los números de esa persona. */
+  async function confirmDeactivation(u: AdminUserRow): Promise<boolean> {
+    let impact: DeactivationImpact | null = null
+    try {
+      impact = await api<DeactivationImpact>(`/admin/users/${u.id}/deactivation-impact`)
+    } catch {
+      // Sin los números igual se explica qué pasa.
+    }
+    return confirm(deactivationConfirmMessage(displayUserName(u), impact))
+  }
+
   async function toggleActive(u: AdminUserRow) {
     const next = !u.isActive
-    if (!confirm(next ? '¿Dar de alta al usuario?' : '¿Dar de baja al usuario?')) return
+    if (next ? !confirm('¿Dar de alta al usuario?') : !(await confirmDeactivation(u))) return
     try {
-      await api(`/admin/users/${u.id}`, { method: 'PUT', body: JSON.stringify({ isActive: next }) })
-      setNotice({ tone: 'success', text: next ? `${displayUserName(u)} fue dado de alta.` : `${displayUserName(u)} fue dado de baja.` })
+      const res = await api<{ deactivation?: DeactivationImpact }>(`/admin/users/${u.id}`, { method: 'PUT', body: JSON.stringify({ isActive: next }) })
+      setNotice({ tone: 'success', text: next ? `${displayUserName(u)} fue dado de alta.` : deactivationNotice(displayUserName(u), res?.deactivation) })
       await load(filters)
     } catch (e: unknown) {
       setNotice({ tone: 'error', text: getAdminUserSaveErrorMessage(e) })

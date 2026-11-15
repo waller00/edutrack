@@ -125,6 +125,11 @@ function permissionCatalogRows() {
 }
 
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
+const { cancelActiveWorkMock, deactivationImpactMock } = vi.hoisted(() => ({
+  cancelActiveWorkMock: vi.fn(),
+  deactivationImpactMock: vi.fn(),
+}));
+vi.mock("../services/user-deactivation.js", () => ({ cancelActiveWork: cancelActiveWorkMock, deactivationImpact: deactivationImpactMock }));
 vi.mock("../auth/password-reset.js", () => ({
   requestPasswordReset: requestPasswordResetMock,
 }));
@@ -777,6 +782,38 @@ describe("admin routes (prisma mock)", () => {
         data: expect.objectContaining({ isApproved: false, approvedAt: null, isActive: false }),
       }),
     );
+  });
+
+  describe("dar de baja: lo pasado queda, lo que viene se cancela", () => {
+    const IMPACT = { seriesEnded: 3, eventsCancelled: 1, substitutions: 2, biometric: true };
+
+    it("al dar de baja a alguien activo cancela lo que tenía por delante y lo devuelve", async () => {
+      prismaMock.user.update.mockResolvedValue({});
+      cancelActiveWorkMock.mockResolvedValue(IMPACT);
+      prismaMock.user.findUnique.mockImplementation(async () => ({ id: "u1", email: "t@e.com", isActive: true, isApproved: true, orgRole: { code: "TEACHER" } }));
+      const res = await request(app()).put("/admin/users/u1").set(adminHdr()).send({ isActive: false });
+      expect(res.status).toBe(200);
+      expect(res.body.deactivation).toEqual(IMPACT);
+      expect(cancelActiveWorkMock).toHaveBeenCalledWith("u1", expect.objectContaining({ actorUserId: expect.any(String) }));
+    });
+
+    it("si ya estaba de baja, o si se da de alta, no cancela nada", async () => {
+      prismaMock.user.update.mockResolvedValue({});
+      prismaMock.user.findUnique.mockImplementation(async () => ({ id: "u1", email: "t@e.com", isActive: false, isApproved: true, orgRole: { code: "TEACHER" } }));
+      await request(app()).put("/admin/users/u1").set(adminHdr()).send({ isActive: false });
+      await request(app()).put("/admin/users/u1").set(adminHdr()).send({ isActive: true });
+      expect(cancelActiveWorkMock).not.toHaveBeenCalled();
+    });
+
+    it("GET /admin/users/:id/deactivation-impact dice qué se cancelaría", async () => {
+      prismaMock.user.findUnique.mockResolvedValue({ id: "u1" });
+      deactivationImpactMock.mockResolvedValue(IMPACT);
+      const res = await request(app()).get("/admin/users/u1/deactivation-impact").set(adminHdr());
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(IMPACT);
+      prismaMock.user.findUnique.mockResolvedValue(null);
+      expect((await request(app()).get("/admin/users/nadie/deactivation-impact").set(adminHdr())).status).toBe(404);
+    });
   });
 
   it("DELETE /admin/users/:id 404 si no existe", async () => {

@@ -205,6 +205,22 @@ describe('AdminUsersPage', () => {
     expect(openActions().queryByRole('button', { name: 'Rechazar solicitud' })).toBeNull()
   })
 
+  it('pasarlo a inactivo desde la ficha también explica la baja', async () => {
+    mockedApi.mockImplementation(async (url: string) => {
+      if (url.endsWith('/deactivation-impact')) return { seriesEnded: 1, eventsCancelled: 0, substitutions: 0, biometric: false } as never
+      if (url.startsWith('/admin/users')) return { total: 1, page: 1, pageSize: 20, data: [row] } as never
+      return orgRoles as never
+    })
+    vi.stubGlobal('confirm', vi.fn(() => false))
+    render(<AdminUsersPage />)
+    await screen.findAllByText('user1')
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Editar usuario' }))
+    fireEvent.change(document.getElementById('edit-user-estado-cuenta')!, { target: { value: 'false' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('• 1 clase o jornada semanal: termina hoy')))
+    expect(mockedApi).not.toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.objectContaining({ method: 'PUT' }))
+  })
+
   it('no guarda edición con usuario inválido', async () => {
     mockedApi
       .mockResolvedValueOnce(orgRoles)
@@ -459,14 +475,33 @@ describe('AdminUsersPage', () => {
     expect(mockedApi).toHaveBeenCalledTimes(2)
   })
 
+  it('al dar de baja dice qué se cancela y después lo que se canceló', async () => {
+    const impact = { seriesEnded: 2, eventsCancelled: 0, substitutions: 1, biometric: true }
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/deactivation-impact')) return impact as never
+      if (init?.method === 'PUT') return { ok: true, deactivation: impact } as never
+      if (url.startsWith('/admin/users')) return { total: 1, page: 1, pageSize: 20, data: [row] } as never
+      return orgRoles as never
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    render(<AdminUsersPage />)
+    await screen.findAllByText('user1')
+    fireEvent.click(openActions().getByRole('button', { name: 'Dar de baja' }))
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('• 2 clases o jornadas semanales: terminan hoy')))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('• 1 suplencia prevista'))
+    expect(await screen.findByText(/fue dado de baja \(2 actividades canceladas, 1 suplencia borrada, huella desactivada\)/)).toBeInTheDocument()
+  })
+
   it('mantiene la confirmación de baja y limita la eliminación a cuentas dadas de baja', async () => {
     mockedApi.mockResolvedValueOnce(orgRoles).mockResolvedValue({ total: 1, page: 1, pageSize: 20, data: [row] })
     vi.stubGlobal('confirm', vi.fn(() => false))
     const view = render(<AdminUsersPage />)
     await screen.findAllByText('user1')
     fireEvent.click(openActions().getByRole('button', { name: 'Dar de baja' }))
-    expect(confirm).toHaveBeenCalledWith('¿Dar de baja al usuario?')
-    expect(mockedApi).toHaveBeenCalledTimes(2)
+    // Antes de confirmar consulta qué se cancelaría; si no confirma, no cambia nada.
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Se conserva todo lo que ya pasó')))
+    expect(mockedApi).toHaveBeenCalledWith(`/admin/users/${row.id}/deactivation-impact`)
+    expect(mockedApi).not.toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.objectContaining({ method: 'PUT' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     view.unmount()
 

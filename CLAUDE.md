@@ -234,6 +234,11 @@ docker compose up -d --build auth  # rebuild solo el backend
 > **Un usuario con historial no se borra: se da de baja.** Borrarlo arrastra en cascada su
 > asistencia, sus licencias y los eventos que creó (con ellos, listas de estudiantes y suplencias).
 > `DELETE /admin/users/:id` lo rechaza con `USER_HAS_HISTORY`.
+> **Dar de baja conserva lo pasado y cancela lo que viene** (`services/user-deactivation.ts`, al pasar
+> a inactivo en `PUT /admin/users/:id`): sus series terminan hoy, lo que empezaba desde mañana se
+> cancela, sus suplencias futuras se borran (sin dejar falta al titular) y su huella deja de marcar.
+> Sin eso, cada clase de quien se fue contaba como ausencia. La pantalla lo explica antes con
+> `GET /admin/users/:id/deactivation-impact`; dar de alta de nuevo no lo devuelve.
 
 > **Dos sistemas de asistencia distintos.** `Attendance` es del **personal** (`userId → User`, marcas biométricas). El pase de lista estudiantil vive en `StudentAttendanceSession` / `StudentAttendanceEntry` / `StudentAttendanceJustification`, con su propio enum `StudentAttendanceStatus`. No mezclarlos: una consulta sobre `Attendance.status` nunca debe contar alumnos.
 

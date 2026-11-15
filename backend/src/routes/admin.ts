@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { cancelActiveWork, deactivationImpact, type DeactivationImpact } from '../services/user-deactivation.js'
 import { Prisma, AuditAction } from '@prisma/client'
 import { prisma } from '../db/prisma.js'
 import { authGuard, requireAnyPermission, requirePermission, userPermissionScope } from '../middlewares/auth.js'
@@ -856,6 +857,11 @@ r.put('/users/:id', requirePermission('users.update', 'all'), async (req, res) =
   if (deactivated || unapproved || roleChanged) {
     void deleteSessionsForUser(id)
   }
+  // Una baja de verdad (estaba activo): lo pasado queda y lo que tenía por delante se cancela.
+  let deactivation: DeactivationImpact | undefined
+  if (deactivated && beforeSnapshot.isActive) {
+    deactivation = await cancelActiveWork(id, { actorUserId: actorId ?? null, req })
+  }
   if (
     beforeSnapshot.isApproved === false &&
     parsed.data.isApproved === true
@@ -865,7 +871,14 @@ r.put('/users/:id', requirePermission('users.update', 'all'), async (req, res) =
       console.warn('[admin] correo de aprobación no enviado:', error),
     )
   }
-  res.json({ ok: true })
+  res.json({ ok: true, ...(deactivation ? { deactivation } : {}) })
+})
+
+/** Lo que se cancelaría al dar de baja: la pantalla lo muestra antes de confirmar. */
+r.get('/users/:id/deactivation-impact', requirePermission('users.update', 'all'), async (req, res) => {
+  const target = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true } })
+  if (!target) return res.status(404).json({ message: 'Usuario no encontrado' })
+  res.json(await deactivationImpact(target.id))
 })
 
 /** Lo que un borrado definitivo destruiría (por cascada) o rompería (suplencias, FK Restrict). */
