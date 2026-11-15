@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { getTodayYmdInUruguay, formatClockHhMmInUruguayFromIso } from '@/lib/forms/datetime-uy'
 import { getAdminEventStatusStyle } from '@/lib/admin/events-display'
@@ -63,10 +63,16 @@ function weekRangeLabel(anchor: string): string {
 export default function EventsCalendar({
   events,
   nonWorkingYmds,
+  substitutedKeys,
+  onVisibleRangeChange,
   onSelectOccurrence,
 }: {
   events: CalendarEvent[]
   nonWorkingYmds?: Set<string>
+  /** Clases con suplente ese día (`eventId|YYYY-MM-DD`): se marcan "Suplida". */
+  substitutedKeys?: ReadonlySet<string>
+  /** Avisa qué días se ven, para traer lo de esos días (las suplencias). */
+  onVisibleRangeChange?: (from: string, to: string) => void
   onSelectOccurrence?: (occ: EventOccurrence<CalendarEvent>) => void
 }) {
   const today = getTodayYmdInUruguay()
@@ -74,6 +80,11 @@ export default function EventsCalendar({
   const [anchor, setAnchor] = useState<string>(today)
 
   const days = useMemo(() => (mode === 'month' ? buildMonthGrid(anchor) : buildWeekGrid(anchor)), [mode, anchor])
+  const firstDay = days[0]
+  const lastDay = days[days.length - 1]
+  useEffect(() => {
+    if (firstDay && lastDay) onVisibleRangeChange?.(firstDay, lastDay)
+  }, [firstDay, lastDay, onVisibleRangeChange])
   const occByDay = useMemo(() => {
     const map = new Map<string, EventOccurrence<CalendarEvent>[]>()
     for (const ymd of days) map.set(ymd, getOccurrencesForYmd(events, ymd))
@@ -180,6 +191,7 @@ export default function EventsCalendar({
               <div className="space-y-1">
                 {occ.map((o) => {
                   const time = o.startTime ? formatClockHhMmInUruguayFromIso(o.startTime) : ''
+                  const substituted = substitutedKeys?.has(`${o.event.id}|${ymd}`) ?? false
                   return (
                     <button
                       key={`${o.event.id}_${ymd}`}
@@ -188,9 +200,12 @@ export default function EventsCalendar({
                       className={`block w-full truncate rounded px-1.5 py-0.5 text-left text-[11px] font-medium ${getAdminEventStatusStyle(
                         o.status ?? 'SCHEDULED',
                       )} ${o.suspended ? 'line-through opacity-60' : ''}`}
-                      title={`${time} ${o.title}`}
+                      title={`${time} ${o.title}${substituted ? ' · Suplida' : ''}`}
                     >
-                      {time ? <span className="tabular-nums">{time}</span> : null} {o.title}
+                      {time ? <span className="tabular-nums">{time}</span> : null}{' '}
+                      {substituted ? <span className="rounded bg-indigo-100 px-1 text-[10px] text-indigo-800">Suplida</span> : null}
+                      {substituted ? ' ' : null}
+                      {o.title}
                     </button>
                   )
                 })}

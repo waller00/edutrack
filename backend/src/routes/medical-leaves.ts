@@ -8,6 +8,8 @@ import { AuditAction, type Prisma } from '@prisma/client'
 import { activeOnDays, queryDayYmd, schoolYearDays } from '../services/medical-leave-dates.js'
 import { notifyUsers } from '../services/notifications/notify.js'
 import { attachRoleCode, selectOrgRoleCode } from '../identity/user-role-prisma.js'
+import { assignLeaveCoverage, coverageSummaries, loadLeaveCoverage, releaseLeaveCoverage } from '../services/leave-coverage.js'
+import { storedDayYmd } from '../services/medical-leave-dates.js'
 
 function licenseUpdatePreview(reason: string): string {
   return reason.length > 120 ? `${reason.slice(0, 120)}…` : reason
@@ -106,8 +108,9 @@ r.get('/all', authGuard, requirePermission('licenses.read', 'all'), async (req, 
       countWith({ type: 'MEDICAL_LEAVE' }),
     ])
 
+    const coverage = await coverageSummaries(licenses.map((li) => li.id))
     res.json({
-      data: licenses.map((li) => medicalLeaveWithRoleCode(li)),
+      data: licenses.map((li) => ({ ...medicalLeaveWithRoleCode(li), coverage: coverage.get(li.id) ?? { classes: 0, substitutes: [] } })),
       pagination: {
         page,
         pageSize,
@@ -298,6 +301,11 @@ r.put('/:id', authGuard, requirePermission('licenses.update', 'all'), async (req
     })
 
     const reconciliation = await reconcileAttendancesForMedicalLeave(id)
+    // Las suplencias futuras que quedaron fuera de los días nuevos se borran.
+    const releasedSubstitutions = await releaseLeaveCoverage(id, {
+      from: storedDayYmd(updatedLicense.startDate),
+      to: storedDayYmd(updatedLicense.endDate),
+    })
 
     const ownerId = updatedLicense.userId
     const preview = licenseUpdatePreview(updatedLicense.reason)
@@ -317,7 +325,7 @@ r.put('/:id', authGuard, requirePermission('licenses.update', 'all'), async (req
       metadata: { affectedUserId: ownerId },
     })
 
-    res.json({ ...medicalLeaveWithRoleCode(updatedLicense), reconciliation })
+    res.json({ ...medicalLeaveWithRoleCode(updatedLicense), reconciliation, releasedSubstitutions })
   } catch (error) {
     console.error('Error actualizando licencia médica:', error)
     res.status(500).json({ message: 'Error interno del servidor' })
@@ -348,6 +356,8 @@ r.delete('/:id', authGuard, requirePermission('licenses.delete', 'all'), async (
 
     // Las faltas que justificó vuelven a como estaban; antes quedaban justificadas igual.
     const reconciliation = await reconcileAttendancesForMedicalLeave(id)
+    // Sus suplencias que todavía no pasaron ya no tienen motivo; las que pasaron quedan.
+    const releasedSubstitutions = await releaseLeaveCoverage(id)
 
     recordAuditEvent({
       action: AuditAction.MEDICAL_LEAVE_DEACTIVATED,
@@ -355,15 +365,63 @@ r.delete('/:id', authGuard, requirePermission('licenses.delete', 'all'), async (
       req,
       entityType: 'MedicalLeave',
       entityId: id,
-      metadata: { affectedUserId: license.userId, reverted: reconciliation.reverted, removed: reconciliation.removed },
+      metadata: { affectedUserId: license.userId, reverted: reconciliation.reverted, removed: reconciliation.removed, releasedSubstitutions },
     })
 
-    res.json({ message: 'Licencia médica desactivada correctamente', reconciliation })
+    res.json({ message: 'Licencia médica desactivada correctamente', reconciliation, releasedSubstitutions })
   } catch (error) {
     console.error('Error desactivando licencia médica:', error)
     res.status(500).json({ message: 'Error interno del servidor' })
   }
 })
+
+/** Errores de negocio de la cobertura con su texto; uno inesperado, genérico. */
+function coverageError(res: any, error: any, label: string) {
+  if (error?.statusCode) return res.status(error.statusCode).json({ message: error.message, code: error.code })
+  console.error(label, error)
+  return res.status(500).json({ message: 'Error interno del servidor' })
+}
+
+/** Las clases del docente en los días de la licencia y quién cubre cada una. */
+r.get('/:id/coverage', authGuard, requirePermission('licenses.read', 'all'), async (req, res) => {
+  try {
+    res.json(await loadLeaveCoverage(req.params.id))
+  } catch (error) {
+    coverageError(res, error, 'Error consultando la cobertura de la licencia:')
+  }
+})
+
+const coverageSchema = z.object({
+  assignments: z
+    .array(
+      z.object({
+        eventId: z.string().uuid(),
+        substituteUserId: z.string().uuid(),
+        dates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(400).optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
+})
+
+/** Asigna suplentes a las clases de la licencia (cada clase, una suplencia común). */
+r.post(
+  '/:id/coverage',
+  authGuard,
+  requirePermission('licenses.update', 'all'),
+  requirePermission('events.update', 'all'),
+  async (req, res) => {
+    const parsed = coverageSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors })
+    try {
+      const assignments = parsed.data.assignments.map((a) => ({ eventId: a.eventId, substituteUserId: a.substituteUserId, dates: a.dates }))
+      const result = await assignLeaveCoverage(req.params.id, assignments, { actorUserId: req.user?.id ?? null, req })
+      res.status(201).json(result)
+    } catch (error) {
+      coverageError(res, error, 'Error asignando la cobertura de la licencia:')
+    }
+  },
+)
 
 // Obtener licencia médica por ID
 r.get('/:id', authGuard, requirePermission('licenses.read'), async (req, res) => {

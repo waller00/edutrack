@@ -43,6 +43,7 @@ import { useOptionalAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
 import EventsCalendar, { type CalendarEvent } from '@/components/admin/EventsCalendar'
 import type { SubstitutionListResponse } from '@/lib/substitutions/types'
+import { loadSubstitutionKeys } from '@/lib/substitutions/substitution-keys'
 import { withSchoolYear } from '@/lib/admin/school-year-query'
 import {
   resolveAdminSchoolYearForEvents,
@@ -733,6 +734,20 @@ function AdminEventsContent() {
   /** Tras "Prever ausencia": ofrece (opcional) marcar la suplencia de esa ocurrencia. */
   const [substitutionPrompt, setSubstitutionPrompt] = useState<{ event: Event; ymd: string } | null>(null)
   const [substitutionKeys, setSubstitutionKeys] = useState<Set<string>>(new Set())
+  /** Las suplencias de los días que muestra el calendario (y el rango, para volver a pedirlas). */
+  const [calendarSubKeys, setCalendarSubKeys] = useState<Set<string>>(new Set())
+  const calendarRange = useRef<{ from: string; to: string } | null>(null)
+  const loadCalendarSubstitutions = useCallback(async (from: string, to: string) => {
+    calendarRange.current = { from, to }
+    try {
+      setCalendarSubKeys(await loadSubstitutionKeys(from, to))
+    } catch {
+      setCalendarSubKeys(new Set())
+    }
+  }, [])
+  const reloadCalendarSubstitutions = () => {
+    if (calendarRange.current) void loadCalendarSubstitutions(calendarRange.current.from, calendarRange.current.to)
+  }
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [view, setView] = useState<'list' | 'calendar'>('list')
   const [calendarEvents, setCalendarEvents] = useState<Event[]>([])
@@ -1615,6 +1630,8 @@ function AdminEventsContent() {
           <EventsCalendar
             events={calendarEvents as unknown as CalendarEvent[]}
             nonWorkingYmds={nonWorkingYmds}
+            substitutedKeys={calendarSubKeys}
+            onVisibleRangeChange={loadCalendarSubstitutions}
             onSelectOccurrence={(occ) => setOccurrencePanel(occ)}
           />
         )}
@@ -2040,7 +2057,10 @@ function AdminEventsContent() {
             onSaved={() => {
               void loadEvents()
               void loadSubstitutionFlags()
-              if (view === 'calendar') void loadCalendarEvents()
+              if (view === 'calendar') {
+                void loadCalendarEvents()
+                reloadCalendarSubstitutions()
+              }
               setMessage('✅ Suplencia registrada')
             }}
           />

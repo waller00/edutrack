@@ -22,6 +22,7 @@ import { ChevronDown, Loader2, Plus, SlidersHorizontal, Trash2 } from 'lucide-re
 import { withSchoolYear } from '@/lib/admin/school-year-query'
 import ScrollRegion from '@/components/common/ScrollRegion'
 import ModuleHeader from '@/components/common/ModuleHeader'
+import LeaveCoveragePanel from '@/components/admin/licenses/LeaveCoveragePanel'
 
 type License = {
   id: string
@@ -41,6 +42,8 @@ type License = {
     email: string
     role: string
   }
+  /** Las clases que se cubren por esta licencia y quiénes las cubren. */
+  coverage?: { classes: number; substitutes: string[] }
 }
 
 type User = {
@@ -97,6 +100,8 @@ function LicensesPageContent() {
   const canCreate = hasPermission(me, 'licenses.create', 'all')
   const canUpdate = hasPermission(me, 'licenses.update', 'all')
   const canDelete = hasPermission(me, 'licenses.delete', 'all')
+  // Cubrir las clases de una licencia crea suplencias: pide también poder editar la agenda.
+  const canCover = canUpdate && hasPermission(me, 'events.update', 'all')
 
   const [activeSection, setActiveSection] = useState<'licenses' | 'non-working'>('licenses')
   const [licenses, setLicenses] = useState<License[]>([])
@@ -115,6 +120,8 @@ function LicensesPageContent() {
   // Antes se mostraban sólo las 20 primeras (el tamaño por defecto de la API) y no había forma de ver el resto.
   const [pagination, setPagination] = useState<LicensesPagination>({ page: 1, totalPages: 1, total: 0 })
   const [summary, setSummary] = useState<LicensesSummary | null>(null)
+  /** La licencia cuyas clases se están cubriendo (panel "Suplencias"). */
+  const [coverageLeaveId, setCoverageLeaveId] = useState<string | null>(null)
   const [filters, setFilters] = useState({
     userId: '',
     type: '',
@@ -287,7 +294,7 @@ function LicensesPageContent() {
     }
 
     try {
-      await api('/medical-leaves', {
+      const created = await api<{ id?: string }>('/medical-leaves', {
         method: 'POST',
         body: JSON.stringify({
           userId: newLicense.userId,
@@ -307,6 +314,9 @@ function LicensesPageContent() {
           : '✅ Licencia creada correctamente',
       )
       setCreating(false)
+      // De un docente, lo siguiente es quién cubre sus clases.
+      const owner = users.find((u) => u.id === newLicense.userId)
+      if (canCover && owner?.role === 'TEACHER' && created?.id) setCoverageLeaveId(created.id)
       setNewLicense({
         userId: '',
         type: 'MEDICAL_LEAVE',
@@ -447,6 +457,7 @@ function LicensesPageContent() {
         <td className="px-4 py-4 text-sm text-gray-700">
           <div>{formatDateInUruguay(license.startDate)}</div>
           <div className="text-xs text-gray-500">al {formatDateInUruguay(license.endDate)}</div>
+          {coverageText(license) && <div className="mt-1 text-xs text-emerald-800">{coverageText(license)}</div>}
         </td>
         <td className="px-4 py-4 text-sm">
           <span className={`px-2 py-1 rounded-full text-xs font-medium ${getLicenseStatusBadgeClass(license.status)}`}>
@@ -464,10 +475,30 @@ function LicensesPageContent() {
             >
               Editar
             </button>}
+            {canOpenCoverage(license) && <button
+              type="button"
+              onClick={() => setCoverageLeaveId(license.id)}
+              className="min-h-10 rounded-lg border border-emerald-200 px-3 text-xs font-medium text-emerald-800 hover:bg-emerald-50 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            >
+              Suplencias
+            </button>}
           </div>
         </td>
       </tr>
     ))
+  }
+
+  /** "Suplencias: 8 clases · Silvana Ottonello"; vacío si no es de un docente. */
+  function coverageText(license: License): string {
+    const coverage = license.coverage
+    if (coverage && coverage.classes > 0) {
+      return `Suplencias: ${coverage.classes} ${coverage.classes === 1 ? 'clase' : 'clases'} · ${coverage.substitutes.join(', ')}`
+    }
+    return license.user.role === 'TEACHER' ? 'Sin suplencias' : ''
+  }
+
+  function canOpenCoverage(license: License): boolean {
+    return canCover && license.status === 'ACTIVE' && license.user.role === 'TEACHER'
   }
 
   function renderLicenseCard(license: License) {
@@ -499,6 +530,7 @@ function LicensesPageContent() {
               {formatDateInUruguay(license.startDate)} - {formatDateInUruguay(license.endDate)}
             </dd>
           </div>
+          {coverageText(license) && <p className="text-xs text-emerald-800">{coverageText(license)}</p>}
         </dl>
         {license.reason && (
           <details className="pt-2 text-xs">
@@ -506,7 +538,10 @@ function LicensesPageContent() {
             <p className="mt-1 break-words text-slate-600">{license.reason}</p>
           </details>
         )}
-        <div className="mt-3 flex justify-end border-t border-gray-100 pt-3">
+        <div className="mt-3 flex justify-end gap-2 border-t border-gray-100 pt-3">
+          {canOpenCoverage(license) && <button type="button" onClick={() => setCoverageLeaveId(license.id)} className="btn-secondary text-sm">
+            Suplencias
+          </button>}
           {canUpdate && <button
             type="button"
             onClick={() => {
@@ -1163,6 +1198,15 @@ function LicensesPageContent() {
           </div>
         )}
       </main>
+      <LeaveCoveragePanel
+        leaveId={coverageLeaveId}
+        teachers={users.filter((u) => u.role === 'TEACHER').map((u) => ({ id: u.id, name: formatLicenseAdminUserDisplayName(u) }))}
+        onClose={() => {
+          setCoverageLeaveId(null)
+          void loadLicenses(undefined, pagination.page)
+        }}
+        onSaved={setMessage}
+      />
     </>
   )
 }

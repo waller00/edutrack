@@ -1392,10 +1392,15 @@ model Substitution {
   notes                 String?  @db.Text
   createdByUserId       String?
   createdBy             User?    @relation("SubstitutionCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  /// La licencia del titular por la que se cubre esta clase (si salió de una). Al acortarla o darla
+  /// de baja, se borran sus suplencias que todavía no pasaron.
+  medicalLeaveId        String?
+  medicalLeave          MedicalLeave? @relation(fields: [medicalLeaveId], references: [id], onDelete: SetNull)
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
   @@unique([eventId, date])
+  @@index([medicalLeaveId])
   @@index([originalTeacherUserId, date])
   @@index([substituteUserId, date])
   @@index([createdByUserId])
@@ -1449,6 +1454,8 @@ model MedicalLeave {
   notes         String?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
+  /// Las clases del titular que se cubren por esta licencia.
+  substitutions Substitution[]
 
   @@index([userId])
   @@index([startDate])

@@ -1,0 +1,121 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import LeaveCoveragePanel from './LeaveCoveragePanel'
+import { api } from '@/lib/api/client'
+
+vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
+const mockedApi = vi.mocked(api)
+
+const COVERAGE = {
+  leave: { id: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', status: 'ACTIVE', reason: 'Licencia médica' },
+  series: [
+    {
+      eventId: 'bio',
+      title: 'Biología - 7.º EBI',
+      courseName: '7 EBI',
+      subjectName: 'Biología',
+      daysOfWeek: [2, 4],
+      startTime: '2026-03-02T12:10:00.000Z',
+      endTime: '2026-03-02T12:55:00.000Z',
+      occurrences: [
+        { ymd: '2026-11-17', past: true, substitution: null },
+        { ymd: '2026-11-19', past: false, substitution: { id: 's1', substituteUserId: 'x', substituteName: 'Hernán', fromThisLeave: false } },
+        { ymd: '2026-11-24', past: false, substitution: null },
+      ],
+    },
+    {
+      eventId: 'fis',
+      title: 'Física - 8.º EBI',
+      courseName: '8 EBI',
+      subjectName: 'Física',
+      daysOfWeek: [1],
+      startTime: '2026-03-02T13:00:00.000Z',
+      endTime: '2026-03-02T13:45:00.000Z',
+      occurrences: [{ ymd: '2026-11-23', past: false, substitution: null }],
+    },
+  ],
+}
+
+const TEACHERS = [
+  { id: 'mariana', name: 'Mariana Machado' },
+  { id: 'silvana', name: 'Silvana Ottonello' },
+]
+
+function setup(onSaved = vi.fn(), onClose = vi.fn()) {
+  render(<LeaveCoveragePanel leaveId="l1" teachers={TEACHERS} onClose={onClose} onSaved={onSaved} />)
+  return { onSaved, onClose }
+}
+
+describe('LeaveCoveragePanel', () => {
+  beforeEach(() => {
+    mockedApi.mockReset()
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/medical-leaves/l1/coverage' && init?.method === 'POST') return { created: 2, skipped: 0 } as never
+      if (url === '/medical-leaves/l1/coverage') return COVERAGE as never
+      if (url.startsWith('/substitutions/') && init?.method === 'DELETE') return { ok: true } as never
+      return {} as never
+    })
+  })
+
+  it('muestra sus clases de esos días, con lo ya cubierto y los días por cubrir', async () => {
+    setup()
+    expect(await screen.findByText('Biología · 7 EBI')).toBeInTheDocument()
+    expect(screen.getByText('Mariana Machado · del 16/11/2026 al 27/11/2026')).toBeInTheDocument()
+    expect(screen.getByText('Mar y Jue · 09:10–09:55')).toBeInTheDocument()
+    expect(screen.getByText(/Jue 19\/11 · Hernán/)).toBeInTheDocument()
+    // Lo que todavía no pasó viene marcado; lo que pasó, no.
+    expect(screen.getByRole('checkbox', { name: /Mar 24\/11/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /Mar 17\/11/ })).not.toBeChecked()
+    // La titular no se ofrece como suplente.
+    const select = screen.getByLabelText('Suplente', { selector: '#leave-coverage-bio' })
+    expect(within(select).queryByText('Mariana Machado')).toBeNull()
+  })
+
+  it('con un suplente para todas asigna los días marcados', async () => {
+    const { onSaved } = setup()
+    await screen.findByText('Biología · 7 EBI')
+    expect(screen.getByRole('button', { name: 'Asignar suplencias' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Mismo suplente para todas'), { target: { value: 'silvana' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Mar 17\/11/ }))
+    expect(screen.getByText('Se van a cubrir 3 clases.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar suplencias' }))
+    await waitFor(() =>
+      expect(mockedApi).toHaveBeenCalledWith('/medical-leaves/l1/coverage', {
+        method: 'POST',
+        body: JSON.stringify({
+          assignments: [
+            { eventId: 'bio', substituteUserId: 'silvana', dates: ['2026-11-17', '2026-11-24'] },
+            { eventId: 'fis', substituteUserId: 'silvana', dates: ['2026-11-23'] },
+          ],
+        }),
+      }),
+    )
+    expect(onSaved).toHaveBeenCalledWith('✅ Suplencias asignadas: 2 clases.')
+  })
+
+  it('quita una suplencia ya asignada', async () => {
+    setup()
+    await screen.findByText('Biología · 7 EBI')
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar la suplencia del Jue 19/11' }))
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/substitutions/s1', { method: 'DELETE' }))
+  })
+
+  it('sin clases en esos días lo dice; un error se muestra', async () => {
+    mockedApi.mockImplementation(async () => ({ ...COVERAGE, series: [] }) as never)
+    setup()
+    expect(await screen.findByText('Mariana Machado no tiene clases en esos días.')).toBeInTheDocument()
+  })
+
+  it('si falla la carga, lo dice', async () => {
+    mockedApi.mockRejectedValue(new Error('caída'))
+    setup()
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+  })
+
+  it('se cierra con el botón', async () => {
+    const { onClose } = setup()
+    await screen.findByText('Biología · 7 EBI')
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    expect(onClose).toHaveBeenCalled()
+  })
+})

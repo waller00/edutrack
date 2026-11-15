@@ -31,6 +31,15 @@ const { prismaMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
+const { coverageMock } = vi.hoisted(() => ({
+  coverageMock: {
+    loadLeaveCoverage: vi.fn(),
+    assignLeaveCoverage: vi.fn(),
+    releaseLeaveCoverage: vi.fn(),
+    coverageSummaries: vi.fn(),
+  },
+}));
+vi.mock("../services/leave-coverage.js", () => coverageMock);
 vi.mock("@prisma/client", () => ({
   AuditAction: {
     MEDICAL_LEAVE_CREATED: "MEDICAL_LEAVE_CREATED",
@@ -280,6 +289,8 @@ describe("medical-leaves (prisma mock)", () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("ACTIVE");
     expect(res.body.reconciliation).toBeDefined();
+    // Las suplencias futuras que quedan fuera de los días nuevos se sueltan.
+    expect(coverageMock.releaseLeaveCoverage).toHaveBeenCalledWith("l1", { from: "2025-01-01", to: "2025-01-05" });
     expect(prismaMock.inAppNotification.createMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({
@@ -391,6 +402,8 @@ describe("medical-leaves (prisma mock)", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.reconciliation).toMatchObject({ reverted: 1, removed: 1 });
+    // Dada de baja: sus suplencias futuras se borran todas.
+    expect(coverageMock.releaseLeaveCoverage).toHaveBeenCalledWith("l1");
     // La que creó la licencia se borra: sin fila, la ausencia vuelve a calcularse en vivo.
     expect((prismaMock.attendance as any).delete).toHaveBeenCalledWith({ where: { id: "creada" } });
     // La que estaba sin justificar vuelve a sin justificar; la justificada a mano no se toca.
@@ -445,5 +458,63 @@ describe("medical-leaves (prisma mock)", () => {
     prismaMock.medicalLeave.findUnique.mockRejectedValueOnce(new Error("db"));
     const res = await request(app()).get("/medical-leaves/l1").set(admin());
     expect(res.status).toBe(500);
+  });
+
+  describe("suplencias de la licencia", () => {
+    const LEAVE = "00000000-0000-4000-8000-0000000000aa";
+    const EVENT = "00000000-0000-4000-8000-0000000000bb";
+
+    beforeEach(() => {
+      coverageMock.releaseLeaveCoverage.mockResolvedValue(0);
+      coverageMock.coverageSummaries.mockResolvedValue(new Map());
+    });
+
+    it("GET /:id/coverage da las clases del docente en la licencia", async () => {
+      coverageMock.loadLeaveCoverage.mockResolvedValue({ leave: { id: LEAVE }, series: [{ eventId: EVENT, occurrences: [] }] });
+      const res = await request(app()).get(`/medical-leaves/${LEAVE}/coverage`).set(admin());
+      expect(res.status).toBe(200);
+      expect(res.body.series).toHaveLength(1);
+      expect(coverageMock.loadLeaveCoverage).toHaveBeenCalledWith(LEAVE);
+    });
+
+    it("GET /:id/coverage: un error de negocio con su texto", async () => {
+      const err = Object.assign(new Error("Licencia no encontrada"), { statusCode: 404, code: "LEAVE_NOT_FOUND" });
+      coverageMock.loadLeaveCoverage.mockRejectedValue(err);
+      const res = await request(app()).get(`/medical-leaves/${LEAVE}/coverage`).set(admin());
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("LEAVE_NOT_FOUND");
+    });
+
+    it("POST /:id/coverage asigna suplentes (todas las clases o las fechas elegidas)", async () => {
+      coverageMock.assignLeaveCoverage.mockResolvedValue({ created: 5, skipped: 1 });
+      const body = { assignments: [{ eventId: EVENT, substituteUserId: uid }, { eventId: EVENT, substituteUserId: uid, dates: ["2026-11-17"] }] };
+      const res = await request(app()).post(`/medical-leaves/${LEAVE}/coverage`).set(admin()).send(body);
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({ created: 5, skipped: 1 });
+      expect(coverageMock.assignLeaveCoverage).toHaveBeenCalledWith(
+        LEAVE,
+        [{ eventId: EVENT, substituteUserId: uid, dates: undefined }, { eventId: EVENT, substituteUserId: uid, dates: ["2026-11-17"] }],
+        expect.objectContaining({ actorUserId: expect.any(String) }),
+      );
+    });
+
+    it("POST /:id/coverage: 400 sin asignaciones, 500 sin detalle, 403 a quien no gestiona licencias", async () => {
+      expect((await request(app()).post(`/medical-leaves/${LEAVE}/coverage`).set(admin()).send({ assignments: [] })).status).toBe(400);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      coverageMock.assignLeaveCoverage.mockRejectedValue(new Error("db caída"));
+      const res = await request(app()).post(`/medical-leaves/${LEAVE}/coverage`).set(admin()).send({ assignments: [{ eventId: EVENT, substituteUserId: uid }] });
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ message: "Error interno del servidor" });
+      expect((await request(app()).post(`/medical-leaves/${LEAVE}/coverage`).set(staff()).send({ assignments: [{ eventId: EVENT, substituteUserId: uid }] })).status).toBe(403);
+    });
+
+    it("el historial trae cuántas clases cubre cada licencia y quiénes", async () => {
+      prismaMock.medicalLeave.findMany.mockResolvedValue([{ id: LEAVE, user: { id: uid, name: "Ana", email: "a@a", orgRole: { code: "TEACHER" } } }]);
+      prismaMock.medicalLeave.count.mockResolvedValue(1);
+      coverageMock.coverageSummaries.mockResolvedValue(new Map([[LEAVE, { classes: 8, substitutes: ["Silvana Ottonello"] }]]));
+      const res = await request(app()).get("/medical-leaves/all").set(admin());
+      expect(res.status).toBe(200);
+      expect(res.body.data[0].coverage).toEqual({ classes: 8, substitutes: ["Silvana Ottonello"] });
+    });
   });
 });

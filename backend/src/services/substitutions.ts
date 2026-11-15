@@ -77,8 +77,14 @@ export async function createSubstitution(params: {
   occurrenceDate?: string | null;
   actorUserId?: string | null;
   req?: Request;
+  /** La licencia del titular por la que se cubre (la ausencia queda justificada por ella). */
+  medicalLeaveId?: string | null;
 }) {
   const reason = params.reason.trim();
+  // Con licencia, la ausencia del titular no es "sin justificar": la justifica la licencia.
+  const titularNote = params.medicalLeaveId
+    ? `Ausencia por licencia (suplida): ${reason}`
+    : `Ausencia prevista sin justificar (suplida): ${reason}`;
   if (!params.eventId || !params.substituteUserId || !reason) {
     throw new SubstitutionError("La suplencia requiere titular, suplente, fecha, horario y motivo");
   }
@@ -156,6 +162,7 @@ export async function createSubstitution(params: {
         reason,
         notes: params.notes?.trim() || null,
         createdByUserId: params.actorUserId || null,
+        medicalLeaveId: params.medicalLeaveId || null,
       },
     });
 
@@ -174,7 +181,7 @@ export async function createSubstitution(params: {
           where: { id: existingOriginalAttendance.id },
           data: {
             status: "SUBSTITUTED" as any,
-            notes: `Ausencia prevista sin justificar (suplida): ${reason}`,
+            notes: titularNote,
           },
         })
       : await tx.attendance.create({
@@ -186,7 +193,7 @@ export async function createSubstitution(params: {
             time: occurrence.startTime,
             type: "CHECK_IN",
             status: "SUBSTITUTED" as any,
-            notes: `Ausencia prevista sin justificar (suplida): ${reason}`,
+            notes: titularNote,
           },
         });
 
@@ -241,11 +248,8 @@ export async function deleteSubstitution(params: {
       select: { id: true, notes: true },
     });
 
-    if (
-      titularCheckIn?.notes?.includes("Ausencia prevista sin justificar (suplida)") ||
-      titularCheckIn?.notes?.includes("Ausencia esperada (suplida)") ||
-      titularCheckIn?.notes?.includes("Clase suplida oficialmente")
-    ) {
+    // Sólo la marca que dejó la suplencia ("… (suplida): motivo"), nunca una puesta a mano.
+    if (titularCheckIn?.notes?.includes("(suplida)") || titularCheckIn?.notes?.includes("Clase suplida oficialmente")) {
       await tx.attendance.update({
         where: { id: titularCheckIn.id },
         data: {

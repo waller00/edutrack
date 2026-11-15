@@ -242,6 +242,14 @@ docker compose up -d --build auth  # rebuild solo el backend
 
 > **Dos sistemas de asistencia distintos.** `Attendance` es del **personal** (`userId → User`, marcas biométricas). El pase de lista estudiantil vive en `StudentAttendanceSession` / `StudentAttendanceEntry` / `StudentAttendanceJustification`, con su propio enum `StudentAttendanceStatus`. No mezclarlos: una consulta sobre `Attendance.status` nunca debe contar alumnos.
 
+> **Las suplencias de una licencia son suplencias comunes que recuerdan la licencia**
+> (`Substitution.medicalLeaveId`, `services/leave-coverage.ts`). Licencias → «Suplencias» (panel
+> lateral; se abre solo al crear la licencia de un docente) lista sus clases de esos días y asigna
+> suplente por clase o por días: cada día es un `createSubstitution`, así que la ausencia del titular
+> queda suplida (justificada por la licencia), el suplente marca y pasa la lista, entra a la libreta
+> y a Moodle por ese tiempo, y recibe un aviso. Acortar o dar de baja la licencia borra sus suplencias
+> que todavía no pasaron (`releaseLeaveCoverage`); las pasadas quedan. El calendario marca «Suplida».
+
 > **El marcado manual del personal es "ahora".** `POST /attendance/register` toma la hora del
 > servidor, sólo vale para una clase que se dicta hoy (`classifyOccurrence`) y abre con la misma
 > anticipación que el reloj (`earlyEntryWindowMinutes`). Como el biométrico, guarda `date` = inicio

@@ -412,6 +412,59 @@ describe('LicensesPage: ciclos, páginas y totales', () => {
   })
 })
 
+describe('LicensesPage: suplencias de la licencia', () => {
+  const COVERER = { me: { role: 'ADMIN', permissions: [{ id: 'licenses.create', scope: 'all' as const }, { id: 'licenses.update', scope: 'all' as const }, { id: 'events.update', scope: 'all' as const }] }, loading: false, error: false, refresh: vi.fn() }
+  const COVERAGE = {
+    leave: { id: 'lic1', userId: 'u1', userName: 'Ana G', from: '2025-01-01', to: '2025-01-03', status: 'ACTIVE', reason: 'Licencia médica' },
+    series: [{ eventId: 'bio', title: 'Biología', courseName: '7 EBI', subjectName: 'Biología', daysOfWeek: [3], startTime: null, endTime: null, occurrences: [{ ymd: '2025-01-01', past: false, substitution: null }] }],
+  }
+
+  beforeEach(() => {
+    mockedApi.mockReset()
+    schoolYearContextMock.current = null
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = String(url)
+      if (u.includes('medical-leaves/all')) {
+        return { data: [{ ...activeLicense, coverage: { classes: 3, substitutes: ['Silvana Ottonello'] } }, { ...activeLicense, id: 'lic2', coverage: { classes: 0, substitutes: [] } }] }
+      }
+      if (u.includes('admin/users')) return { data: [{ id: 'u1', email: 'a@b.com', firstName: 'Ana', lastName: 'G', role: 'TEACHER' }, { id: 'u2', email: 's@b.com', firstName: 'Silvana', lastName: 'O', role: 'TEACHER' }] }
+      if (u.endsWith('/coverage')) return COVERAGE
+      if (u === '/medical-leaves' && init?.method === 'POST') return { id: 'lic-nueva' }
+      return { data: [] }
+    })
+  })
+
+  it('el historial dice qué clases cubre cada licencia y quiénes', async () => {
+    render(<LicensesPage />)
+    expect((await screen.findAllByText('Suplencias: 3 clases · Silvana Ottonello')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Sin suplencias').length).toBeGreaterThan(0)
+    // Sin permiso para editar la agenda no se ofrece cubrirla.
+    expect(screen.queryByRole('button', { name: 'Suplencias' })).not.toBeInTheDocument()
+  })
+
+  it('"Suplencias" abre el panel con las clases de esa licencia', async () => {
+    vi.mocked(useOptionalAuth).mockReturnValue(COVERER)
+    render(<LicensesPage />)
+    await screen.findAllByText('Suplencias: 3 clases · Silvana Ottonello')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Suplencias' })[0]!)
+    expect(await screen.findByRole('dialog', { name: 'Suplencias de la licencia' })).toBeInTheDocument()
+    expect(mockedApi).toHaveBeenCalledWith('/medical-leaves/lic1/coverage')
+  })
+
+  it('al crear la licencia de un docente pregunta enseguida quién cubre sus clases', async () => {
+    vi.mocked(useOptionalAuth).mockReturnValue(COVERER)
+    render(<LicensesPage />)
+    await screen.findByRole('heading', { level: 1, name: 'Licencias' })
+    fireEvent.click(screen.getByRole('button', { name: /nueva licencia/i }))
+    fireEvent.change(screen.getByLabelText('Usuario de licencia'), { target: { value: 'u1' } })
+    fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '01/01/2025' } })
+    fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '03/01/2025' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Licencia' }))
+    expect(await screen.findByRole('dialog', { name: 'Suplencias de la licencia' })).toBeInTheDocument()
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/medical-leaves/lic-nueva/coverage'))
+  })
+})
+
 describe('licenseOutsideRange', () => {
   it('dice si la licencia no toca el ciclo que se está mirando', () => {
     const cycle = { from: '2026-03-01', to: '2026-12-20' }
