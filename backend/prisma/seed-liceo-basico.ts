@@ -995,6 +995,8 @@ async function createSubstitutions(ctx: YearCtx, occs: Occ[]) {
       startTime: o.startAt,
       endTime: o.endAt,
       reason: o.leave ? o.leave.reason : 'Inasistencia del titular',
+      // La cobertura de una licencia la recuerda: el historial de licencias la muestra.
+      medicalLeaveId: o.leave?.id ?? null,
       notes: o.leave ? 'Cobertura de toda la licencia.' : 'Suplencia del día, coordinada por adscripción.',
       createdByUserId: creator.id,
       createdAt,

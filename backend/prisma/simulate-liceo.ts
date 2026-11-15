@@ -761,6 +761,8 @@ function substitutionsAndLeaves(ctx: Ctx, out: Output) {
       startTime: o.startAt,
       endTime: o.endAt,
       reason: sub.reason,
+      // La cobertura de una licencia la recuerda: el historial de licencias la muestra.
+      medicalLeaveId: o.leave?.id ?? null,
       notes: sub.notes,
       createdByUserId: sub.creatorId,
       createdAt: sub.createdAt,
