@@ -24,8 +24,11 @@ export type LeaveCoverage = {
   series: CoverageSeries[]
 }
 
-/** Lo que se elige para cada clase: quién la cubre y qué días. */
-export type SeriesChoice = { substituteUserId: string; dates: string[] }
+/** Un período marcado en el calendario de rango ("del 1 al 8"). */
+export type DateRange = { startDate: string; endDate: string }
+
+/** Lo que se elige para cada clase: quién la cubre, en qué período y qué días. */
+export type SeriesChoice = { substituteUserId: string; range: DateRange; dates: string[] }
 
 const DAY_NAMES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 
@@ -49,14 +52,32 @@ export function dayChipLabel(ymd: string): string {
   return `${DAY_NAMES[weekday]} ${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`
 }
 
-/** Por defecto, en cada clase, los días que faltan cubrir y todavía no pasaron. */
-export function defaultChoices(coverage: LeaveCoverage): Record<string, SeriesChoice> {
-  return Object.fromEntries(
-    coverage.series.map((series) => [
-      series.eventId,
-      { substituteUserId: '', dates: series.occurrences.filter((o) => !o.substitution && !o.past).map((o) => o.ymd) },
-    ]),
-  )
+/** Los días de la clase dentro del período que faltan cubrir. */
+export function datesInRange(series: Pick<CoverageSeries, 'occurrences'>, range: DateRange): string[] {
+  return series.occurrences
+    .filter((o) => !o.substitution && (!range.startDate || o.ymd >= range.startDate) && (!range.endDate || o.ymd <= range.endDate))
+    .map((o) => o.ymd)
+}
+
+/** El período por defecto: lo que queda de la licencia (desde hoy), o toda si ya terminó o no empezó. */
+export function defaultRange(coverage: Pick<LeaveCoverage, 'leave'>, today: string): DateRange {
+  const { from, to } = coverage.leave
+  const start = today > from && today <= to ? today : from
+  return { startDate: start, endDate: to }
+}
+
+/** Atajos del calendario: toda la licencia y, si está en curso, desde hoy. */
+export function rangePresets(coverage: Pick<LeaveCoverage, 'leave'>, today: string): Array<DateRange & { label: string }> {
+  const { from, to } = coverage.leave
+  const presets = [{ label: 'Toda la licencia', startDate: from, endDate: to }]
+  if (today > from && today <= to) presets.push({ label: 'Desde hoy', startDate: today, endDate: to })
+  return presets
+}
+
+/** Por defecto, en cada clase, lo que falta cubrir de lo que queda de la licencia. */
+export function defaultChoices(coverage: LeaveCoverage, today: string): Record<string, SeriesChoice> {
+  const range = defaultRange(coverage, today)
+  return Object.fromEntries(coverage.series.map((series) => [series.eventId, { substituteUserId: '', range, dates: datesInRange(series, range) }]))
 }
 
 /** Lo que se manda: cada clase con suplente elegido y algún día marcado. */

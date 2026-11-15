@@ -983,29 +983,14 @@ function LicensesPageContent() {
                   </select>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="new-license-fecha-inicio" className="block text-sm font-medium text-gray-700 mb-1">Fecha inicio</label>
-                    <DateField
-                      id="new-license-fecha-inicio"
-                      aria-label="Fecha inicio"
-                      value={newLicense.startDate}
-                      onChange={(v) => setNewLicense({ ...newLicense, startDate: v })}
-                      className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                  
-                  <div>
-                    <label htmlFor="new-license-fecha-fin" className="block text-sm font-medium text-gray-700 mb-1">Fecha fin</label>
-                    <DateField
-                      id="new-license-fecha-fin"
-                      aria-label="Fecha fin"
-                      value={newLicense.endDate}
-                      onChange={(v) => setNewLicense({ ...newLicense, endDate: v })}
-                      className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                </div>
+                {/* El período se marca en el calendario (del 1 al 8) o se escribe adentro. */}
+                <DateRangePicker
+                  label="Período de la licencia"
+                  startDate={newLicense.startDate}
+                  endDate={newLicense.endDate}
+                  presets={[]}
+                  onChange={({ startDate, endDate }) => setNewLicense({ ...newLicense, startDate, endDate })}
+                />
                 
                 {newLicense.type === 'MEDICAL_LEAVE' ? (
                   <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 p-4 text-sm text-gray-700">
@@ -1106,27 +1091,13 @@ function LicensesPageContent() {
                   </div>
                 </div>
                 
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="edit-license-fecha-inicio" className="block text-sm font-medium text-gray-700 mb-1">Fecha inicio</label>
-                    <DateField
-                      id="edit-license-fecha-inicio"
-                      value={editing.startDate.split('T')[0]}
-                      onChange={(v) => setEditing({ ...editing, startDate: v })}
-                      className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                  
-                  <div>
-                    <label htmlFor="edit-license-fecha-fin" className="block text-sm font-medium text-gray-700 mb-1">Fecha fin</label>
-                    <DateField
-                      id="edit-license-fecha-fin"
-                      value={editing.endDate.split('T')[0]}
-                      onChange={(v) => setEditing({ ...editing, endDate: v })}
-                      className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                </div>
+                <DateRangePicker
+                  label="Período de la licencia"
+                  startDate={editing.startDate.split('T')[0]}
+                  endDate={editing.endDate.split('T')[0]}
+                  presets={[]}
+                  onChange={({ startDate, endDate }) => setEditing({ ...editing, startDate, endDate })}
+                />
                 
                 <div>
                   <span className="block text-sm font-medium text-gray-700 mb-1">Estado</span>

@@ -230,8 +230,11 @@ describe('LicensesPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /nueva licencia/i }))
     fireEvent.change(screen.getByLabelText('Usuario de licencia'), { target: { value: 'u1' } })
+    // El período se elige con el calendario de rango (del 1 al 3), como en los filtros.
+    fireEvent.click(screen.getByRole('button', { name: /Período de la licencia/ }))
     fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '01/01/2025' } })
     fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '03/01/2025' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
     expect(screen.queryByLabelText('Motivo (obligatorio)')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Crear Licencia' }))
 
@@ -457,8 +460,11 @@ describe('LicensesPage: suplencias de la licencia', () => {
     await screen.findByRole('heading', { level: 1, name: 'Licencias' })
     fireEvent.click(screen.getByRole('button', { name: /nueva licencia/i }))
     fireEvent.change(screen.getByLabelText('Usuario de licencia'), { target: { value: 'u1' } })
+    // El período se elige con el calendario de rango (del 1 al 3), como en los filtros.
+    fireEvent.click(screen.getByRole('button', { name: /Período de la licencia/ }))
     fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '01/01/2025' } })
     fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '03/01/2025' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear Licencia' }))
     expect(await screen.findByRole('dialog', { name: 'Suplencias de la licencia' })).toBeInTheDocument()
     await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/medical-leaves/lic-nueva/coverage'))

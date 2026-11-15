@@ -3,17 +3,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 import SidePanel from '@/components/common/SidePanel'
+import DateRangePicker from '@/components/forms/DateRangePicker'
+import { getTodayYmdInUruguay } from '@/lib/forms/datetime-uy'
 import { PendingButtonContent } from '@/components/common/PendingButtonContent'
 import { api } from '@/lib/api/client'
 import { formatValidationErrorFromApi } from '@/lib/api/validation-message'
 import {
   buildAssignments,
+  datesInRange,
   dayChipLabel,
   defaultChoices,
+  defaultRange,
+  rangePresets,
   selectedCount,
   seriesLabel,
   seriesSchedule,
   type CoverageSeries,
+  type DateRange,
   type LeaveCoverage,
   type SeriesChoice,
 } from '@/lib/substitutions/leave-coverage'
@@ -53,7 +59,7 @@ export default function LeaveCoveragePanel({ leaveId, teachers, onClose, onSaved
     try {
       const data = await api<LeaveCoverage>(`/medical-leaves/${id}/coverage`)
       setCoverage(data)
-      if (!keepChoices) setChoices(defaultChoices(data))
+      if (!keepChoices) setChoices(defaultChoices(data, getTodayYmdInUruguay()))
     } catch (e: unknown) {
       setError(formatValidationErrorFromApi(e) || 'No se pudieron cargar las clases de la licencia.')
     } finally {
@@ -69,9 +75,23 @@ export default function LeaveCoveragePanel({ leaveId, teachers, onClose, onSaved
   const titularId = coverage?.leave.userId
   const options = teachers.filter((t) => t.id !== titularId)
   const toCover = selectedCount(choices)
+  const today = getTodayYmdInUruguay()
+  const presets = coverage ? rangePresets(coverage, today) : []
 
   function setChoice(eventId: string, patch: Partial<SeriesChoice>) {
-    setChoices((prev) => ({ ...prev, [eventId]: { ...(prev[eventId] ?? { substituteUserId: '', dates: [] }), ...patch } }))
+    setChoices((prev) => ({ ...prev, [eventId]: { ...(prev[eventId] ?? { substituteUserId: '', range: { startDate: '', endDate: '' }, dates: [] }), ...patch } }))
+  }
+
+  /** Marcar el período en el calendario elige los días de esa clase en ese rango. */
+  function setRange(series: CoverageSeries, range: DateRange) {
+    setChoice(series.eventId, { range, dates: datesInRange(series, range) })
+  }
+
+  function setAllRanges(range: DateRange) {
+    if (!coverage) return
+    setChoices((prev) =>
+      Object.fromEntries(coverage.series.map((series) => [series.eventId, { ...(prev[series.eventId] ?? { substituteUserId: '' }), range, dates: datesInRange(series, range) }])),
+    )
   }
 
   function toggleDate(eventId: string, ymd: string) {
@@ -154,18 +174,26 @@ export default function LeaveCoveragePanel({ leaveId, teachers, onClose, onSaved
                 suplente pasa la lista, marca en esas clases y entra a la libreta del grupo y a Moodle hasta 7 días después de su última clase.
               </p>
               {coverage.series.length > 1 && (
-                <div>
-                  <label htmlFor="leave-coverage-all" className="mb-1 block text-xs font-medium text-gray-700">
-                    Mismo suplente para todas
-                  </label>
-                  <select id="leave-coverage-all" className="input-field" defaultValue="" onChange={(e) => setAllSubstitutes(e.target.value)}>
-                    <option value="">Elegir…</option>
-                    {options.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                      </option>
-                    ))}
-                  </select>
+                <div className="grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="leave-coverage-all" className="mb-1 block text-sm font-medium text-slate-700">
+                      Mismo suplente para todas
+                    </label>
+                    <select id="leave-coverage-all" className="input-field" defaultValue="" onChange={(e) => setAllSubstitutes(e.target.value)}>
+                      <option value="">Elegir…</option>
+                      {options.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <DateRangePicker
+                    label="Mismo período para todas"
+                    {...defaultRange(coverage, today)}
+                    presets={presets}
+                    onChange={setAllRanges}
+                  />
                 </div>
               )}
               <ul className="space-y-3">
@@ -173,10 +201,12 @@ export default function LeaveCoveragePanel({ leaveId, teachers, onClose, onSaved
                   <SeriesCard
                     key={series.eventId}
                     series={series}
-                    choice={choices[series.eventId] ?? { substituteUserId: '', dates: [] }}
+                    choice={choices[series.eventId] ?? { substituteUserId: '', range: { startDate: '', endDate: '' }, dates: [] }}
                     options={options}
+                    presets={presets}
                     removingId={removingId}
                     onSubstitute={(id) => setChoice(series.eventId, { substituteUserId: id })}
+                    onRange={(range) => setRange(series, range)}
                     onToggleDate={(ymd) => toggleDate(series.eventId, ymd)}
                     onRemove={(id) => void removeSubstitution(id)}
                   />
@@ -203,16 +233,20 @@ function SeriesCard({
   series,
   choice,
   options,
+  presets,
   removingId,
   onSubstitute,
+  onRange,
   onToggleDate,
   onRemove,
 }: Readonly<{
   series: CoverageSeries
   choice: SeriesChoice
   options: readonly Teacher[]
+  presets: Array<DateRange & { label: string }>
   removingId: string | null
   onSubstitute: (substituteUserId: string) => void
+  onRange: (range: DateRange) => void
   onToggleDate: (ymd: string) => void
   onRemove: (substitutionId: string) => void
 }>) {
@@ -223,18 +257,22 @@ function SeriesCard({
         <p className="font-medium text-gray-900">{seriesLabel(series)}</p>
         <p className="text-xs text-gray-500">{seriesSchedule(series)}</p>
       </div>
-      <div>
-        <label htmlFor={selectId} className="mb-1 block text-xs font-medium text-gray-700">
-          Suplente
-        </label>
-        <select id={selectId} className="input-field" value={choice.substituteUserId} onChange={(e) => onSubstitute(e.target.value)}>
-          <option value="">Sin suplente</option>
-          {options.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor={selectId} className="mb-1 block text-sm font-medium text-slate-700">
+            Suplente
+          </label>
+          <select id={selectId} className="input-field" value={choice.substituteUserId} onChange={(e) => onSubstitute(e.target.value)}>
+            <option value="">Sin suplente</option>
+            {options.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        {/* Del 1 al 8 en el calendario: marca los días de esta clase en ese rango. */}
+        <DateRangePicker label="Período" startDate={choice.range.startDate} endDate={choice.range.endDate} presets={presets} onChange={onRange} />
       </div>
       <fieldset>
         <legend className="mb-1 text-xs font-medium text-gray-700">Días</legend>

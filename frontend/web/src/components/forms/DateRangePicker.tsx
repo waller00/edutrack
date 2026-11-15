@@ -11,6 +11,8 @@ type DateRange = { startDate: string; endDate: string }
 type Props = DateRange & {
   onChange: (range: DateRange) => void
   presets?: Array<DateRange & { label: string }>
+  /** Lo que dice arriba del botón: "Período" si no se dice otra cosa. */
+  label?: string
 }
 
 // UTC keeps calendar arithmetic independent of the browser's timezone.
@@ -29,7 +31,7 @@ function rangeLabel({ startDate, endDate }: DateRange) {
   return 'Todo el período'
 }
 
-export default function DateRangePicker({ startDate, endDate, onChange, presets: customPresets }: Props) {
+export default function DateRangePicker({ startDate, endDate, onChange, presets: customPresets, label = 'Período' }: Props) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -96,7 +98,7 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
 
   return (
     <div ref={root} className="relative min-w-0">
-      <span id={`${id}-label`} className="mb-1 block text-sm font-medium text-slate-700">Período</span>
+      <span id={`${id}-label`} className="mb-1 block text-sm font-medium text-slate-700">{label}</span>
       <button
         ref={trigger}
         type="button"

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LeaveCoveragePanel from './LeaveCoveragePanel'
 import { api } from '@/lib/api/client'
 
@@ -47,7 +47,12 @@ function setup(onSaved = vi.fn(), onClose = vi.fn()) {
 }
 
 describe('LeaveCoveragePanel', () => {
+  afterEach(() => vi.useRealTimers())
+
   beforeEach(() => {
+    // Viernes 20/11, con la licencia (16 al 27) en curso. Sólo la fecha: las esperas siguen reales.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-20T15:00:00.000Z'))
     mockedApi.mockReset()
     mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/medical-leaves/l1/coverage' && init?.method === 'POST') return { created: 2, skipped: 0 } as never
@@ -91,6 +96,28 @@ describe('LeaveCoveragePanel', () => {
       }),
     )
     expect(onSaved).toHaveBeenCalledWith('✅ Suplencias asignadas: 2 clases.')
+  })
+
+  it('marcar el período en el calendario elige los días de esa clase', async () => {
+    setup()
+    await screen.findByText('Biología · 7 EBI')
+    const bio = screen.getByText('Biología · 7 EBI').closest('li')!
+    fireEvent.click(within(bio).getByRole('button', { name: /^Período/ }))
+    fireEvent.change(within(bio).getByLabelText('Fecha inicio'), { target: { value: '16/11/2026' } })
+    fireEvent.change(within(bio).getByLabelText('Fecha fin'), { target: { value: '18/11/2026' } })
+    fireEvent.click(within(bio).getByRole('button', { name: 'Aplicar' }))
+    expect(within(bio).getByRole('checkbox', { name: /Mar 17\/11/ })).toBeChecked()
+    expect(within(bio).getByRole('checkbox', { name: /Mar 24\/11/ })).not.toBeChecked()
+  })
+
+  it('"Mismo período para todas" lo aplica a cada clase', async () => {
+    setup()
+    await screen.findByText('Biología · 7 EBI')
+    fireEvent.click(screen.getByRole('button', { name: /Mismo período para todas/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Toda la licencia' }))
+    expect(screen.getByRole('checkbox', { name: /Mar 17\/11/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /Mar 24\/11/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /Lun 23\/11/ })).toBeChecked()
   })
 
   it('quita una suplencia ya asignada', async () => {
