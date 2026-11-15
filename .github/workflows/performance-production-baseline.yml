@@ -26,8 +26,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validar confirmacion manual
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validar confirmacion manual
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+          PUBLISH_METRICS: ${{ inputs.publish_metrics_to_grafana }}
+          PROMETHEUS_TAILSCALE_HOST: ${{ vars.PROMETHEUS_REMOTE_WRITE_TAILSCALE_HOST }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRMATION" != "RUN_PRODUCTION_BASELINE" ]; then
+            echo "Confirmacion invalida. No se genero carga."
+            exit 1
+          fi
+          if [ "$PUBLISH_METRICS" = "true" ] && [ -z "$PROMETHEUS_TAILSCALE_HOST" ]; then
+            echo "Falta la variable PROMETHEUS_REMOTE_WRITE_TAILSCALE_HOST."
+            exit 1
+          fi
+
   baseline:
     name: Baseline conservadora contra produccion
+    needs: validate
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
@@ -47,36 +69,13 @@ jobs:
       K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM: "true"
 
     steps:
-      - name: Validar confirmacion manual
-        env:
-          CONFIRMATION: ${{ inputs.confirmation }}
-          PUBLISH_METRICS: ${{ inputs.publish_metrics_to_grafana }}
-          PROMETHEUS_TAILSCALE_HOST: ${{ vars.PROMETHEUS_REMOTE_WRITE_TAILSCALE_HOST }}
-        run: |
-          set -euo pipefail
-          if [ "$CONFIRMATION" != "RUN_PRODUCTION_BASELINE" ]; then
-            echo "Confirmacion invalida. No se genero carga."
-            exit 1
-          fi
-          if [ "$PUBLISH_METRICS" = "true" ] && [ -z "$PROMETHEUS_TAILSCALE_HOST" ]; then
-            echo "Falta la variable PROMETHEUS_REMOTE_WRITE_TAILSCALE_HOST."
-            exit 1
-          fi
-
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
-      - name: Prepare production SSH transport
-        id: production_connection
-        uses: ./.github/actions/production-ssh
-        with:
-          enabled: ${{ vars.PRODUCTION_SSH_TAILSCALE || 'false' }}
-          public-host: ${{ secrets.SSH_HOST }}
-          private-host: ${{ vars.PRODUCTION_SSH_TAILSCALE_HOST || '100.92.202.72' }}
-          oauth-client-id: ${{ secrets.TS_DEPLOY_CLIENT_ID }}
-          audience: ${{ secrets.TS_DEPLOY_AUDIENCE }}
+      # Este job NO usa el SSH de produccion. Solo necesita Tailscale cuando
+      # publica metricas, y siempre con su tag propio tag:github-k6.
       - name: Conectar runner efimero a Tailscale
-        if: inputs.publish_metrics_to_grafana && vars.PRODUCTION_SSH_TAILSCALE != 'true'
+        if: inputs.publish_metrics_to_grafana
         uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
@@ -96,26 +95,6 @@ jobs:
             echo "El proxy privado no respondio con el estado esperado (404): $status"
             exit 1
           fi
-
-      - name: Fotografia inicial del droplet
-        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
-        with:
-          host: ${{ steps.production_connection.outputs.host }}
-          fingerprint: SHA256:dJ8zFDAOeippOmWV1Ll2fdx+7rLm7nFtFHWV5iv5mmY
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: 22
-          timeout: 60s
-          command_timeout: 2m
-          script: |
-            echo "== Snapshot inicial del droplet =="
-            date -u
-            uptime
-            echo "CPU cores: $(nproc)"
-            free -m
-            df -h /
-            docker version --format 'Docker server: {{.Server.Version}}'
-            docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
 
       - name: Registrar contexto de ejecucion
         env:
@@ -181,8 +160,38 @@ jobs:
           curl --fail --silent --show-error --max-time 10 "${K6_BASE_URL}/health"
           curl --fail --silent --show-error --max-time 10 "${K6_BASE_URL}/ready"
 
+      - name: Guardar resultados
+        if: ${{ always() && inputs.confirmation == 'RUN_PRODUCTION_BASELINE' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: production-baseline-${{ github.run_number }}
+          path: performance/results/
+          retention-days: 90
+
+  snapshot:
+    name: Fotografia final del droplet
+    needs: [validate, baseline]
+    if: always() && needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ 'production' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      # Este job es el unico que usa el SSH de produccion, con tag:github-deploy.
+      - name: Prepare production SSH transport
+        id: production_connection
+        uses: ./.github/actions/production-ssh
+        with:
+          enabled: ${{ vars.PRODUCTION_SSH_TAILSCALE || 'false' }}
+          public-host: ${{ secrets.SSH_HOST }}
+          private-host: ${{ vars.PRODUCTION_SSH_TAILSCALE_HOST || '100.92.202.72' }}
+          oauth-client-id: ${{ secrets.TS_DEPLOY_CLIENT_ID }}
+          audience: ${{ secrets.TS_DEPLOY_AUDIENCE }}
+
       - name: Fotografia final del droplet
-        if: ${{ always() && inputs.confirmation == 'RUN_PRODUCTION_BASELINE' && steps.production_connection.outcome == 'success' }}
         uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
         with:
           host: ${{ steps.production_connection.outputs.host }}
@@ -199,11 +208,3 @@ jobs:
             free -m
             df -h /
             docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
-
-      - name: Guardar resultados
-        if: ${{ always() && inputs.confirmation == 'RUN_PRODUCTION_BASELINE' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: production-baseline-${{ github.run_number }}
-          path: performance/results/
-          retention-days: 90
