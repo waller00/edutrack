@@ -75,6 +75,23 @@ describe("zkteco iclock routes", () => {
     expect(res.text).toBe("OK");
   });
 
+  it("el reloj permitido actualiza «Última conexión» de verdad (Prisma no corre una consulta sin then)", async () => {
+    // Como un PrismaPromise: no hace nada hasta que alguien pide el resultado.
+    let executed = false;
+    const lazy = {
+      then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+        executed = true;
+        return Promise.resolve({}).then(onFulfilled, onRejected);
+      },
+      catch(onRejected?: (reason: unknown) => unknown) {
+        return this.then(undefined, onRejected);
+      },
+    };
+    prismaMock.biometricDevice.update.mockReturnValue(lazy);
+    await request(app()).get("/iclock/getrequest?SN=SN123").expect(200);
+    expect(executed).toBe(true);
+  });
+
   it("GET cdata options=all devuelve configuración", async () => {
     const res = await request(app()).get("/iclock/cdata?SN=SN123&options=all");
     expect(res.status).toBe(200);

@@ -46,10 +46,14 @@ r.use((req, _res, next) => {
 });
 
 function touchDeviceSeen(deviceId: string) {
-  void prisma.biometricDevice.update({
-    where: { id: deviceId },
-    data: { lastSeenAt: new Date() },
-  });
+  // Las consultas de Prisma son perezosas: sin `.then`/`.catch` no se mandan nunca. Con un `void`
+  // solo, "Última conexión" del lector no se actualizó desde que existe esta ruta.
+  void prisma.biometricDevice
+    .update({
+      where: { id: deviceId },
+      data: { lastSeenAt: new Date() },
+    })
+    .catch((error) => console.error("[zkteco-iclock] última conexión:", error));
 }
 
 /**
