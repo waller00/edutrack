@@ -81,7 +81,7 @@ describe('AdminAttendance', () => {
       date: '2025-06-01',
       time: '2025-06-01T08:00:00.000Z',
       user: { id: 'u1', name: 'Pedro', email: 'p@b.com', role: 'STAFF' },
-      event: { id: 'e1', title: 'Turno mañana', type: 'JORNADA_LABORAL', startTime: '2025-06-01T08:30:00.000Z' },
+      event: { id: 'e1', title: 'Turno mañana', type: 'JORNADA_LABORAL', startTime: '2025-06-01T08:30:00.000Z', endTime: '2025-06-01T15:00:00.000Z' },
     }
 
     mockedApi.mockImplementation(async (url: string) => {
@@ -100,6 +100,8 @@ describe('AdminAttendance', () => {
     const row = screen.getAllByRole('row').find((r) => r.textContent?.includes('Pedro'))
     expect(row?.textContent).toMatch(/Presente/)
     expect(row?.textContent).toMatch(/Sin salida/)
+    // Arriba de "Sin salida", a qué hora termina el turno (15:00 UTC = 12:00 en Uruguay).
+    expect(row?.textContent).toMatch(/Planificado: 12:00Sin salida/)
   })
 
   it('no muestra tasa de presencia nula al filtrar por usuario', async () => {

@@ -5,6 +5,7 @@ import {
   getAdminAttendanceStatusStyle,
   getAdminAttendanceStatusLabel,
   getAdminAttendancePlannedTimeLabel,
+  getMissingMarkPlannedTimeLabel,
   getAdminAttendanceDefaultStartDate,
   buildAdminAttendanceAllQueryString,
   buildAttendanceExportReportQueryString,
@@ -86,5 +87,21 @@ describe('default start date y query strings', () => {
     expect(q).toContain('format=pdf')
     expect(q).toContain('userId=u')
     expect(q).toContain('status=PRESENT')
+  })
+})
+
+describe('getMissingMarkPlannedTimeLabel', () => {
+  it('sin salida: a qué hora termina el turno de la entrada (hora de Uruguay)', () => {
+    const entry = { type: 'CHECK_IN' as const, event: { startTime: '2026-03-02T11:30:00Z', endTime: '2026-03-02T21:00:00Z' } }
+    expect(getMissingMarkPlannedTimeLabel(entry, 'CHECK_OUT')).toBe('18:00')
+  })
+  it('sin entrada: a qué hora empieza, sacado de la salida', () => {
+    const exit = { type: 'CHECK_OUT' as const, event: { startTime: '2026-03-02T11:30:00Z', endTime: '2026-03-02T21:00:00Z' } }
+    expect(getMissingMarkPlannedTimeLabel(exit, 'CHECK_IN')).toBe('08:30')
+  })
+  it('sin la otra marca, sin evento o sin la hora: nada', () => {
+    expect(getMissingMarkPlannedTimeLabel(undefined, 'CHECK_OUT')).toBeNull()
+    expect(getMissingMarkPlannedTimeLabel({ type: 'CHECK_IN' }, 'CHECK_OUT')).toBeNull()
+    expect(getMissingMarkPlannedTimeLabel({ type: 'CHECK_IN', event: { startTime: '2026-03-02T11:30:00Z' } }, 'CHECK_OUT')).toBeNull()
   })
 })

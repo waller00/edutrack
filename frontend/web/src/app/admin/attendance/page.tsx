@@ -16,6 +16,7 @@ import {
   getAdminAttendanceDefaultStartDate,
   getAdminAttendanceLegendLabel,
   getAdminAttendancePlannedTimeLabel,
+  getMissingMarkPlannedTimeLabel,
   getAdminAttendanceStatusLabel,
   getAdminAttendanceStatusStyle,
   getAdminAttendanceTypeLabel,
@@ -330,9 +331,16 @@ function renderAttendanceMark(
   attendance: DisplayAttendanceRecord | undefined,
   fallback: string,
   onEdit: ((attendance: AttendanceRecord) => void) | undefined,
+  /** La hora planificada de la marca que falta (fin del turno o de la clase si falta la salida). */
+  planned?: string | null,
 ) {
   if (!attendance) {
-    return <span className="text-sm text-gray-400">{fallback}</span>
+    return (
+      <div className="space-y-1">
+        {planned && <div className="text-xs text-gray-500">Planificado: {planned}</div>}
+        <span className="text-sm text-gray-400">{fallback}</span>
+      </div>
+    )
   }
 
   return (
@@ -535,14 +543,14 @@ function renderAttendancesTable(
                     <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium ${getAdminAttendanceTypeStyle('INCIDENT')}`}>
                       {getAdminAttendanceTypeLabel('INCIDENT')}
                     </span>
-                  ) : renderAttendanceMark(row.checkIn, 'Sin entrada', onEdit)}
+                  ) : renderAttendanceMark(row.checkIn, 'Sin entrada', onEdit, getMissingMarkPlannedTimeLabel(row.checkOut, 'CHECK_IN'))}
                 </td>
                 <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900">
                   {row.incident ? (
                     <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium ${getAdminAttendanceStatusStyle(row.incident.status)}`}>
                       {getAttendanceRowStatusLabel(row.incident)}
                     </span>
-                  ) : renderAttendanceMark(row.checkOut, 'Sin salida', onEdit)}
+                  ) : renderAttendanceMark(row.checkOut, 'Sin salida', onEdit, getMissingMarkPlannedTimeLabel(row.checkIn, 'CHECK_OUT'))}
                 </td>
                 <td className="px-4 py-4 text-sm text-gray-900">
                   {renderEventSummary(row, expandedRowKeys.includes(row.key), () => onToggleExpandedRow(row.key))}
@@ -600,7 +608,7 @@ function renderAttendanceCards(
                     {getAdminAttendanceTypeLabel('INCIDENT')}
                   </span>
                 ) : (
-                  renderAttendanceMark(row.checkIn, 'Sin entrada', onEdit)
+                  renderAttendanceMark(row.checkIn, 'Sin entrada', onEdit, getMissingMarkPlannedTimeLabel(row.checkOut, 'CHECK_IN'))
                 )}
               </div>
               <div>
@@ -610,7 +618,7 @@ function renderAttendanceCards(
                     {getAttendanceRowStatusLabel(row.incident)}
                   </span>
                 ) : (
-                  renderAttendanceMark(row.checkOut, 'Sin salida', onEdit)
+                  renderAttendanceMark(row.checkOut, 'Sin salida', onEdit, getMissingMarkPlannedTimeLabel(row.checkIn, 'CHECK_OUT'))
                 )}
               </div>
             </div>

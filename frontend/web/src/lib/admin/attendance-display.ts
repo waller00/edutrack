@@ -116,6 +116,19 @@ export function getAdminAttendancePlannedTimeLabel(attendance: PlannedTimeSource
   return 'N/A'
 }
 
+/**
+ * La hora planificada de la marca que falta, sacada del evento de la otra: sin salida, a qué hora
+ * termina el turno o la clase; sin entrada, a qué hora empieza. `null` si no hay evento.
+ */
+export function getMissingMarkPlannedTimeLabel(
+  other: PlannedTimeSource | undefined,
+  missing: 'CHECK_IN' | 'CHECK_OUT',
+): string | null {
+  if (!other?.event) return null
+  const label = getAdminAttendancePlannedTimeLabel({ type: missing, event: other.event })
+  return label === 'N/A' ? null : label
+}
+
 export function getAdminAttendanceDefaultStartDate(referenceYear?: number): string {
   const y = referenceYear ?? new Date().getFullYear()
   return `${y}-01-01`
