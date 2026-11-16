@@ -22,17 +22,17 @@ export default function EventsImportMenu({ pending, onImport, onDownloadTemplate
     function outside(event: PointerEvent) {
       if (!root.current?.contains(event.target as Node)) setOpen(false)
     }
-    function escape(event: KeyboardEvent) {
+    function onEscapeKey(event: KeyboardEvent) {
       if (event.key !== 'Escape') return
       event.preventDefault()
       setOpen(false)
       trigger.current?.focus()
     }
     document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape)
+    document.addEventListener('keydown', onEscapeKey)
     return () => {
       document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', escape)
+      document.removeEventListener('keydown', onEscapeKey)
     }
   }, [open])
 

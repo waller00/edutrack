@@ -85,23 +85,23 @@ export default function GradeBookOwnerDialog({
 
         <fieldset className="space-y-2">
           <legend className="sr-only">Qué hacer con la libreta</legend>
-          <label className="flex cursor-pointer gap-3 rounded-lg border border-gray-200 p-3 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50">
-            <input type="radio" name="gradebook-owner" checked={choice === 'replace'} onChange={() => setChoice('replace')} />
-            <span className="text-sm">
+          <div className="flex gap-3 rounded-lg border border-gray-200 p-3 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50">
+            <input id="gradebook-owner-replace" type="radio" name="gradebook-owner" checked={choice === 'replace'} onChange={() => setChoice('replace')} />
+            <label htmlFor="gradebook-owner-replace" className="flex-1 cursor-pointer text-sm">
               <span className="block font-medium text-gray-900">Reemplazar</span>
               <span className="text-gray-600">La libreta pasa a {newTeacherName}.</span>
-            </span>
-          </label>
-          <label className="flex cursor-pointer gap-3 rounded-lg border border-gray-200 p-3 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50">
-            <input type="radio" name="gradebook-owner" checked={choice === 'substitute'} onChange={() => setChoice('substitute')} />
-            <span className="text-sm">
+            </label>
+          </div>
+          <div className="flex gap-3 rounded-lg border border-gray-200 p-3 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50">
+            <input id="gradebook-owner-substitute" type="radio" name="gradebook-owner" checked={choice === 'substitute'} onChange={() => setChoice('substitute')} />
+            <label htmlFor="gradebook-owner-substitute" className="flex-1 cursor-pointer text-sm">
               <span className="block font-medium text-gray-900">Suplencia</span>
               <span className="text-gray-600">
                 No se crea esta clase: {newTeacherName} cubre las de {owner.teacherName} en esas fechas. Los dos usan la
                 libreta hasta 7 días después.
               </span>
-            </span>
-          </label>
+            </label>
+          </div>
         </fieldset>
 
         {choice === 'substitute' && (

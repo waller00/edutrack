@@ -42,7 +42,7 @@ export default function UserActionsMenu({ name, actions }: { name: string; actio
     function outside(event: PointerEvent) {
       if (!panel.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false)
     }
-    function escape(event: KeyboardEvent) {
+    function onEscapeKey(event: KeyboardEvent) {
       if (event.key !== 'Escape') return
       event.preventDefault()
       setOpen(false)
@@ -52,12 +52,12 @@ export default function UserActionsMenu({ name, actions }: { name: string; actio
       if (!(event.target instanceof Node) || !panel.current?.contains(event.target)) updatePosition()
     }
     document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape)
+    document.addEventListener('keydown', onEscapeKey)
     document.addEventListener('scroll', reposition, true)
     window.addEventListener('resize', reposition)
     return () => {
       document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', escape)
+      document.removeEventListener('keydown', onEscapeKey)
       document.removeEventListener('scroll', reposition, true)
       window.removeEventListener('resize', reposition)
     }

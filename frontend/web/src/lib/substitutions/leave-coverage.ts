@@ -1,4 +1,5 @@
 import { formatClockHhMmInUruguayFromIso } from '@/lib/forms/datetime-uy'
+import { compareCodeUnits } from '@/lib/format/strings'
 
 /**
  * Quién cubre las clases de un docente en un período: el de su licencia
@@ -132,7 +133,7 @@ export function defaultChoices(coverage: Coverage, today: string): Record<string
 export function buildAssignments(choices: Record<string, SeriesChoice>): Array<{ eventId: string; substituteUserId: string; dates: string[] }> {
   return Object.entries(choices)
     .filter(([, choice]) => choice.substituteUserId && choice.dates.length > 0)
-    .map(([eventId, choice]) => ({ eventId, substituteUserId: choice.substituteUserId, dates: [...choice.dates].sort() }))
+    .map(([eventId, choice]) => ({ eventId, substituteUserId: choice.substituteUserId, dates: [...choice.dates].sort(compareCodeUnits) }))
 }
 
 /** Cuántas clases se van a cubrir con lo elegido. */
