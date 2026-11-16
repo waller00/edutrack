@@ -68,6 +68,12 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
     }
   }, [open])
 
+  /** Un solo día marcado es ese día: del 16 al 16, no "desde el 16" sin fin. */
+  function singleDayAsRange(range: DateRange): DateRange {
+    const day = range.startDate || range.endDate
+    return day ? { startDate: range.startDate || day, endDate: range.endDate || day } : range
+  }
+
   function apply(range: DateRange) {
     onChange(range)
     setOpen(false)
@@ -180,7 +186,7 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
           {invalid && <p id={`${id}-error`} role="alert" className="mt-2 text-xs text-red-700">La fecha de fin debe ser igual o posterior al inicio.</p>}
           <div className="mt-3 flex items-center justify-between gap-2">
             <button type="button" onClick={() => apply({ startDate: '', endDate: '' })} className="shrink-0 whitespace-nowrap text-xs font-medium text-slate-600 hover:underline">Quitar fechas</button>
-            <button type="button" disabled={invalid} onClick={() => apply(draft)} className="btn-primary text-sm disabled:cursor-not-allowed disabled:opacity-50">Aplicar</button>
+            <button type="button" disabled={invalid} onClick={() => apply(singleDayAsRange(draft))} className="btn-primary text-sm disabled:cursor-not-allowed disabled:opacity-50">Aplicar</button>
           </div>
         </div>
       )}

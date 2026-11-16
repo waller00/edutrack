@@ -324,19 +324,13 @@ describe('Indicadores', () => {
     expect(params().get('to')).toBe('2025-12-15')
   })
 
-  it('no consulta fechas incompletas ni muestra cifras anteriores', async () => {
+  it('marcar sólo un día consulta ese día, no un período abierto', async () => {
     render(<AdminAnalyticsPage />)
     await loaded()
-    const count = dashboards().length
     applyDates('01/05/2025', '')
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Elegí el inicio y el fin',
-    )
-    expect(
-      screen.queryByRole('heading', { name: 'Puntualidad' }),
-    ).not.toBeInTheDocument()
-    expect(dashboards()).toHaveLength(count)
-    expect(screen.getByRole('button', { name: 'Actualizar' })).toBeDisabled()
+    await waitFor(() => expect(params().get('from')).toBe('2025-05-01'))
+    expect(params().get('to')).toBe('2025-05-01')
+    expect(screen.queryByText(/Elegí el inicio y el fin/)).not.toBeInTheDocument()
   })
 
   it('cambiar de ciclo actualiza el rango desde la primera consulta', async () => {
