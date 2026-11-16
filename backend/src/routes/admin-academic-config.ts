@@ -6,7 +6,8 @@ import { recordAuditEvent } from '../services/audit-log.js'
 import { resolveSchoolYearIdForList } from '../services/school-year-service.js'
 import { provisionGradeBooks } from '../services/gradebook/provision.js'
 import { ALERT_RULE_LIMITS, loadAlertRules, type AlertRuleType } from '../services/gradebook/alert-rules.js'
-import { gradebookScaleRole } from '../services/gradebook/period-scale.js'
+import { gradebookScaleRole, periodScaleLevel } from '../services/gradebook/period-scale.js'
+import { isLevelOffered, offeredLevels } from '../services/offered-levels.js'
 import {
   AcademicConfigError,
   assertGradebookScaleKept,
@@ -202,7 +203,7 @@ function countBy<K extends string>(
 r.get('/scales', async (req, res) => {
   try {
     const includeInactive = req.query.includeInactive === 'true'
-    const [scales, byScale] = await Promise.all([
+    const [scales, byScale, levels] = await Promise.all([
       prisma.gradingScale.findMany({
         where: includeInactive ? {} : { isActive: true },
         include: SCALE_INCLUDE,
@@ -211,9 +212,16 @@ r.get('/scales', async (req, res) => {
       prisma.assessment
         .groupBy({ by: ['gradingScaleId'], where: { deletedAt: null }, _count: { _all: true } })
         .then((rows) => countBy(rows, 'gradingScaleId')),
+      offeredLevels(),
     ])
+    // La escala de un nivel que no se dicta (la 1 a 12 sin bachillerato) no se muestra, salvo que
+    // alguna evaluación la use. Vuelve sola al ofertar un curso de ese nivel.
+    const shown = scales.filter((scale) => {
+      const level = periodScaleLevel(scale.code)
+      return !level || isLevelOffered(level, levels) || (byScale.get(scale.id) ?? 0) > 0
+    })
     res.json({
-      data: scales.map((scale) => ({
+      data: shown.map((scale) => ({
         ...withScaleGaps(scale),
         usage: { assessments: byScale.get(scale.id) ?? 0 },
         // La UI no ofrece desactivarla y explica por qué.

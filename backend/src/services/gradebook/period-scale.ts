@@ -29,6 +29,13 @@ const GRADEBOOK_SCALE_ROLES = new Map<string, string>([
   [CONDUCT_SCALE_CODE, 'la conducta'],
 ])
 
+/** El nivel cuya C y R se califica con esta escala (1 a 10 ciclo básico, 1 a 12 bachillerato), o `null`. */
+export function periodScaleLevel(code: string): 'EBI' | 'EMS' | null {
+  if (code === PERIOD_SCALE_CODE_BY_LEVEL.EBI) return 'EBI'
+  if (code === PERIOD_SCALE_CODE_BY_LEVEL.EMS) return 'EMS'
+  return null
+}
+
 /** Para qué usa la libreta esta escala, o `null` si es una escala más de evaluaciones. */
 export function gradebookScaleRole(code: string): string | null {
   return GRADEBOOK_SCALE_ROLES.get(code) ?? null

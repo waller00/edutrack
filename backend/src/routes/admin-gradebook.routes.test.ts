@@ -34,6 +34,11 @@ const { prismaMock, rosterMock, scopeMock } = vi.hoisted(() => ({
 }))
 
 vi.mock('../db/prisma.js', () => ({ prisma: prismaMock }))
+const levelsMock = vi.hoisted(() => ({ offered: null as Set<string> | null }))
+vi.mock('../services/offered-levels.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/offered-levels.js')>()),
+  offeredLevels: vi.fn(async () => levelsMock.offered),
+}))
 vi.mock('../services/school-year-service.js', () => ({
   resolveSchoolYearIdForList: vi.fn().mockResolvedValue('sy-1'),
 }))
@@ -81,6 +86,7 @@ function book(over: any = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  levelsMock.offered = null
   prismaMock.studentConductRecord.findMany.mockResolvedValue([])
   prismaMock.studentAttendanceEntry.findMany.mockResolvedValue([])
   prismaMock.courseOffering.findUnique.mockResolvedValue({
@@ -482,6 +488,17 @@ describe('GET /periods', () => {
     ])
     const res = await request(app()).get('/admin/gradebook/periods?reportCard=true').set('Authorization', `Bearer ${tok()}`)
     expect(res.body.data.map((p: { id: string }) => p.id)).toEqual(['e1', 's1'])
+  })
+
+  it('sin cursos de bachillerato ofertados no ofrece sus reuniones', async () => {
+    levelsMock.offered = new Set(['EBI'])
+    prismaMock.academicPeriod.findMany.mockResolvedValue([
+      { id: 'e1', name: '1.ª Entrega', level: 'EBI', isMeeting: true, requiresGeneralGrade: true, requiresConceptualJudgement: true },
+      { id: 's1', name: 'Primer semestre', level: 'EMS', isMeeting: true, requiresGeneralGrade: true, requiresConceptualJudgement: true },
+      { id: 'x', name: 'Sin nivel', level: null, isMeeting: true, requiresGeneralGrade: false, requiresConceptualJudgement: false },
+    ])
+    const res = await request(app()).get('/admin/gradebook/periods').set('Authorization', `Bearer ${tok()}`)
+    expect(res.body.data.map((p: { id: string }) => p.id)).toEqual(['e1', 'x'])
   })
 
   it('marca cuáles son de boletín: la carga y el cierre se controlan sólo en esas', async () => {

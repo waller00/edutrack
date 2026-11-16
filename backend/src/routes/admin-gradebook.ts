@@ -59,6 +59,7 @@ import {
  * inspección y administración. Son todas de **lectura derivada** — ningún indicador se persiste.
  */
 
+import { isLevelOffered, offeredLevels } from '../services/offered-levels.js'
 const r = Router()
 
 
@@ -93,7 +94,7 @@ r.get('/periods', async (req: any, res) => {
     // el control de libretas y los reportes, sin exámenes ni APE.
     const onlyMeetings = req.query.all !== 'true'
     const onlyReportCards = req.query.reportCard === 'true'
-    const periods = await prisma.academicPeriod.findMany({
+    const [allPeriods, levels] = await Promise.all([prisma.academicPeriod.findMany({
       where: {
         schoolYearId,
         isActive: true,
@@ -112,7 +113,9 @@ r.get('/periods', async (req: any, res) => {
         requiresGeneralGrade: true,
         requiresConceptualJudgement: true,
       },
-    })
+    }), offeredLevels(schoolYearId)])
+    // Sin cursos de bachillerato ofertados, sus reuniones no se ofrecen (y lo mismo con ciclo básico).
+    const periods = allPeriods.filter((period) => isLevelOffered(period.level, levels))
     // `reportCard`: la pantalla de control y visado ofrece la carga y el cierre sólo en estas.
     const rows = periods.map((period) => ({ ...period, reportCard: isReportCardPeriod(period) }))
     return res.json({ data: onlyReportCards ? rows.filter((period) => period.reportCard) : rows })

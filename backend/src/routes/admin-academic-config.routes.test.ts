@@ -22,6 +22,11 @@ vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../services/school-year-service.js", () => ({
   resolveSchoolYearIdForList: vi.fn().mockResolvedValue("sy-1"),
 }));
+const levelsMock = vi.hoisted(() => ({ offered: null as Set<string> | null }));
+vi.mock("../services/offered-levels.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/offered-levels.js")>()),
+  offeredLevels: vi.fn(async () => levelsMock.offered),
+}));
 
 import adminAcademicConfigRoutes from "./admin-academic-config.js";
 import { authGuard, requirePermission } from "../middlewares/auth.js";
@@ -64,6 +69,7 @@ const NEW_SCALE = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  levelsMock.offered = null;
   prismaMock.$transaction.mockImplementation((fn: any) => fn(prismaMock));
   // Los GET agregan contadores de uso; sin datos, todo va en cero.
   prismaMock.assessment.groupBy.mockResolvedValue([]);
@@ -284,6 +290,21 @@ describe("escalas que usa la libreta", () => {
     maxValueHundredths: 1200,
     levels: NUMERIC_LEVELS,
   };
+
+  it("sin bachillerato ofertado no muestra la escala 1 a 12, salvo que una evaluación la use", async () => {
+    levelsMock.offered = new Set(["EBI"]);
+    prismaMock.gradingScale.findMany.mockResolvedValue([
+      { ...PERIOD_SCALE, id: "s10", code: "NUMERICA_1_10" },
+      { ...PERIOD_SCALE, id: "s12", code: "NUMERICA_1_12" },
+      { ...PERIOD_SCALE, id: "sem", code: "SEMAFORO" },
+    ]);
+    const list = () => request(app()).get("/admin/academic-config/scales").set("Authorization", `Bearer ${tok()}`);
+
+    expect((await list()).body.data.map((s: { id: string }) => s.id)).toEqual(["s10", "sem"]);
+
+    prismaMock.assessment.groupBy.mockResolvedValue([{ gradingScaleId: "s12", _count: { _all: 1 } }]);
+    expect((await list()).body.data.map((s: { id: string }) => s.id)).toEqual(["s10", "s12", "sem"]);
+  });
 
   it("el listado dice para qué usa la libreta cada una", async () => {
     prismaMock.gradingScale.findMany.mockResolvedValue([
