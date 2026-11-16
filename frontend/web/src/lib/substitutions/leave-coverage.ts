@@ -94,6 +94,34 @@ export function rangePresets(coverage: Pick<Coverage, 'period'>, today: string):
   return presets
 }
 
+/** Un día civil más `days`, sin zona horaria. */
+function addDays(ymd: string, days: number): string {
+  const date = new Date(`${ymd}T12:00:00.000Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
+/** El último día del mes de `ymd`. */
+function endOfMonth(ymd: string): string {
+  const [year, month] = ymd.split('-').map(Number)
+  return new Date(Date.UTC(year, month, 0, 12)).toISOString().slice(0, 10)
+}
+
+/**
+ * Atajos para el fin de una suplencia, contados desde su primer día. Una suplencia siempre
+ * termina: "hasta fin del ciclo" sólo si el ciclo tiene fecha de cierre.
+ */
+export function substitutionPresets(from: string, schoolYearEnd?: string | null): Array<DateRange & { label: string }> {
+  if (!from) return []
+  const presets = [
+    { label: 'Una semana', startDate: from, endDate: addDays(from, 6) },
+    { label: 'Dos semanas', startDate: from, endDate: addDays(from, 13) },
+    { label: 'Hasta fin de mes', startDate: from, endDate: endOfMonth(from) },
+  ]
+  if (schoolYearEnd && schoolYearEnd >= from) presets.push({ label: 'Hasta fin del ciclo', startDate: from, endDate: schoolYearEnd })
+  return presets
+}
+
 /** Por defecto, en cada clase, lo que falta cubrir de lo que queda del período. */
 export function defaultChoices(coverage: Coverage, today: string): Record<string, SeriesChoice> {
   const range = defaultRange(coverage, today)

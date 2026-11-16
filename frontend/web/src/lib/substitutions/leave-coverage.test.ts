@@ -9,6 +9,7 @@ import {
   selectedCount,
   seriesLabel,
   seriesSchedule,
+  substitutionPresets,
   uncoveredCount,
   type Coverage,
 } from './leave-coverage'
@@ -77,5 +78,18 @@ describe('leave-coverage', () => {
     }
     expect(buildAssignments(choices)).toEqual([{ eventId: 'bio', substituteUserId: 'silvana', dates: ['2026-11-17', '2026-11-24'] }])
     expect(selectedCount(choices)).toBe(2)
+  })
+
+  it('atajos del fin de una suplencia, contados desde su primer día', () => {
+    expect(substitutionPresets('2026-11-16', '2026-12-15')).toEqual([
+      { label: 'Una semana', startDate: '2026-11-16', endDate: '2026-11-22' },
+      { label: 'Dos semanas', startDate: '2026-11-16', endDate: '2026-11-29' },
+      { label: 'Hasta fin de mes', startDate: '2026-11-16', endDate: '2026-11-30' },
+      { label: 'Hasta fin del ciclo', startDate: '2026-11-16', endDate: '2026-12-15' },
+    ])
+    // Sin cierre del ciclo (o ya pasado) no hay "hasta fin del ciclo"; febrero tiene 28 días.
+    expect(substitutionPresets('2027-02-10', null).map((p) => p.endDate)).toEqual(['2027-02-16', '2027-02-23', '2027-02-28'])
+    expect(substitutionPresets('2027-02-10', '2026-12-15').map((p) => p.label)).not.toContain('Hasta fin del ciclo')
+    expect(substitutionPresets('')).toEqual([])
   })
 })

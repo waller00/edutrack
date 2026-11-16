@@ -33,7 +33,7 @@ describe('GradeBookOwnerDialog', () => {
   it('la suplencia aclara que los dos tienen la libreta y manda el período', () => {
     const props = setup()
     fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
-    expect(screen.getByText(/Los dos tienen la libreta hasta que termine/)).toBeInTheDocument()
+    expect(screen.getByText(/No se crea esta clase: Jorge Marrero cubre las de Mariana Machado en esas fechas/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Período de la suplencia/ })).toHaveTextContent('16/11/2026 – 27/11/2026')
     fireEvent.click(screen.getByRole('button', { name: 'Registrar suplencia' }))
     expect(props.onSubstitute).toHaveBeenCalledWith({ from: '2026-11-16', to: '2026-11-27' })
@@ -66,10 +66,17 @@ describe('GradeBookOwnerDialog', () => {
     expect(backdrop.style.zIndex).toBe('2147483647')
   })
 
-  it('sin fecha de fin no deja registrar la suplencia', () => {
-    setup({ defaultTo: '' })
+  it('sin fecha de fin (una clase hasta el cierre del ciclo) pide elegirla y ofrece atajos', () => {
+    const props = setup({ defaultTo: '', schoolYearEnd: '2026-12-15' })
     fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
+    expect(screen.getByText('Elegí hasta cuándo cubre. Si se queda todo el año, es Reemplazar.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Registrar suplencia' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Período de la suplencia/ }))
+    expect(screen.getByRole('button', { name: 'Hasta fin del ciclo' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Una semana' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar suplencia' }))
+    expect(props.onSubstitute).toHaveBeenCalledWith({ from: '2026-11-16', to: '2026-11-22' })
   })
 
   it('muestra el error y se cierra con Cancelar o Escape', () => {

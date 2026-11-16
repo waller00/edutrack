@@ -2078,6 +2078,7 @@ function AdminEventsContent() {
             newTeacherName={userDisplayName(users.find((u) => u.id === newEvent.assignedUserId))}
             defaultFrom={maxYmd(newEvent.startDate, getTodayYmdInUruguay())}
             defaultTo={substitutionDefaultEnd(newEvent, recurrenceRangeMode)}
+            schoolYearEnd={activeSchoolYear?.endsOn?.slice(0, 10) ?? null}
             pending={ownerPromptPending}
             error={ownerPromptError}
             onReplace={() => void replaceGradeBookOwner()}

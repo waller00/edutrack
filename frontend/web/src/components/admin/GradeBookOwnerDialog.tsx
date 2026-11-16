@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { BookOpen } from 'lucide-react'
 import DateRangePicker from '@/components/forms/DateRangePicker'
 import { PendingButtonContent } from '@/components/common/PendingButtonContent'
+import { substitutionPresets } from '@/lib/substitutions/leave-coverage'
 
 export type GradeBookOwner = {
   gradeBookId: string
@@ -21,6 +22,8 @@ type Props = {
   newTeacherName: string
   defaultFrom: string
   defaultTo: string
+  /** Cierre del ciclo (YYYY-MM-DD), para el atajo «Hasta fin del ciclo». */
+  schoolYearEnd?: string | null
   pending?: boolean
   error?: string
   onReplace: () => void
@@ -37,6 +40,7 @@ export default function GradeBookOwnerDialog({
   newTeacherName,
   defaultFrom,
   defaultTo,
+  schoolYearEnd,
   pending = false,
   error,
   onReplace,
@@ -93,23 +97,27 @@ export default function GradeBookOwnerDialog({
             <span className="text-sm">
               <span className="block font-medium text-gray-900">Suplencia</span>
               <span className="text-gray-600">
-                {newTeacherName} cubre sus clases. Los dos tienen la libreta hasta que termine (más 7 días).
+                No se crea esta clase: {newTeacherName} cubre las de {owner.teacherName} en esas fechas. Los dos usan la
+                libreta hasta 7 días después.
               </span>
             </span>
           </label>
         </fieldset>
 
         {choice === 'substitute' && (
-          <DateRangePicker
-            label="Período de la suplencia"
-            startDate={from}
-            endDate={to}
-            presets={[]}
-            onChange={(range) => {
-              setFrom(range.startDate)
-              setTo(range.endDate)
-            }}
-          />
+          <div className="space-y-1">
+            <DateRangePicker
+              label="Período de la suplencia"
+              startDate={from}
+              endDate={to}
+              presets={substitutionPresets(from || defaultFrom, schoolYearEnd)}
+              onChange={(range) => {
+                setFrom(range.startDate)
+                setTo(range.endDate)
+              }}
+            />
+            {!to && <p className="text-xs text-amber-800">Elegí hasta cuándo cubre. Si se queda todo el año, es Reemplazar.</p>}
+          </div>
         )}
 
         {error && (
