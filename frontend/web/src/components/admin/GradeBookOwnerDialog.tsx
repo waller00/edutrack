@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BookOpen } from 'lucide-react'
-import DateField from '@/components/forms/DateField'
+import DateRangePicker from '@/components/forms/DateRangePicker'
 import { PendingButtonContent } from '@/components/common/PendingButtonContent'
 
 export type GradeBookOwner = {
@@ -51,7 +51,8 @@ export default function GradeBookOwnerDialog({
   useEffect(() => {
     cancelRef.current?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel()
+      // El Escape que cierra el calendario no cierra además el cartel.
+      if (e.key === 'Escape' && !e.defaultPrevented) onCancel()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -61,8 +62,9 @@ export default function GradeBookOwnerDialog({
   const confirm = () => (choice === 'replace' ? onReplace() : onSubstitute({ from, to }))
 
   return createPortal(
-    <div className="responsive-modal" role="dialog" aria-modal="true" aria-labelledby="gradebook-owner-title">
-      <div className="responsive-modal-panel max-w-md space-y-4">
+    // Encima del formulario de la actividad, que está en el z-index máximo: se monta después, así que gana.
+    <div className="responsive-modal" role="presentation" style={{ zIndex: 2147483647 }}>
+      <div className="responsive-modal-panel max-w-md space-y-4" role="dialog" aria-modal="true" aria-labelledby="gradebook-owner-title">
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-100">
             <BookOpen className="h-5 w-5 text-amber-700" aria-hidden />
@@ -98,16 +100,16 @@ export default function GradeBookOwnerDialog({
         </fieldset>
 
         {choice === 'substitute' && (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="gradebook-owner-from" className="mb-1 block text-xs font-medium text-gray-700">Desde</label>
-              <DateField id="gradebook-owner-from" value={from} onChange={setFrom} />
-            </div>
-            <div>
-              <label htmlFor="gradebook-owner-to" className="mb-1 block text-xs font-medium text-gray-700">Hasta</label>
-              <DateField id="gradebook-owner-to" value={to} onChange={setTo} min={from || undefined} />
-            </div>
-          </div>
+          <DateRangePicker
+            label="Período de la suplencia"
+            startDate={from}
+            endDate={to}
+            presets={[]}
+            onChange={(range) => {
+              setFrom(range.startDate)
+              setTo(range.endDate)
+            }}
+          />
         )}
 
         {error && (

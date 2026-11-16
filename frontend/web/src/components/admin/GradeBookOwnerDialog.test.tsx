@@ -34,9 +34,36 @@ describe('GradeBookOwnerDialog', () => {
     const props = setup()
     fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
     expect(screen.getByText(/Los dos tienen la libreta hasta que termine/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Desde')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Período de la suplencia/ })).toHaveTextContent('16/11/2026 – 27/11/2026')
     fireEvent.click(screen.getByRole('button', { name: 'Registrar suplencia' }))
     expect(props.onSubstitute).toHaveBeenCalledWith({ from: '2026-11-16', to: '2026-11-27' })
+  })
+
+  it('el período se elige en el calendario de rango, del día al día', () => {
+    const props = setup()
+    fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Período de la suplencia/ }))
+    fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '18/11/2026' } })
+    fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '04/12/2026' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar suplencia' }))
+    expect(props.onSubstitute).toHaveBeenCalledWith({ from: '2026-11-18', to: '2026-12-04' })
+  })
+
+  it('el Escape que cierra el calendario no cierra el cartel', () => {
+    const props = setup()
+    fireEvent.click(screen.getByRole('radio', { name: /Suplencia/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Período de la suplencia/ }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Elegir período' })).toBeNull()
+    expect(props.onCancel).not.toHaveBeenCalled()
+  })
+
+  it('queda encima del formulario de la actividad', () => {
+    setup()
+    const backdrop = screen.getByRole('dialog', { name: 'Esta libreta ya tiene titular' }).parentElement!
+    expect(backdrop).toHaveAttribute('role', 'presentation')
+    expect(backdrop.style.zIndex).toBe('2147483647')
   })
 
   it('sin fecha de fin no deja registrar la suplencia', () => {
