@@ -14,6 +14,9 @@ export type CoverageOccurrence = {
 export type CoverageSeries = {
   eventId: string
   title: string
+  /** Quién da esta clase: con "curso y materia" pueden ser varios docentes. */
+  titularId: string
+  titularName: string
   courseName: string | null
   subjectName: string | null
   daysOfWeek: number[]
@@ -22,11 +25,17 @@ export type CoverageSeries = {
   occurrences: CoverageOccurrence[]
 }
 
+/** Qué se cubre: las clases de un docente, las de un curso y materia, o una sola clase. */
+export type CoverageScope = 'teacher' | 'group' | 'event'
+
 export type CoveragePeriod = {
   /** La licencia que se cubre; `null`, suplencia por período sin licencia. */
   leaveId: string | null
-  userId: string
-  userName: string
+  scope: CoverageScope
+  /** El docente, si se cubre a un docente. */
+  userId: string | null
+  /** Qué se cubre, dicho para la pantalla: el docente, "Biología · 7 EBI" o la clase. */
+  label: string
   from: string
   to: string
   reason: string
@@ -106,4 +115,9 @@ export function selectedCount(choices: Record<string, SeriesChoice>): number {
 /** Cuántas clases del período quedan sin cubrir. */
 export function uncoveredCount(coverage: Coverage): number {
   return coverage.series.reduce((sum, s) => sum + s.occurrences.filter((o) => !o.substitution).length, 0)
+}
+
+/** Los titulares de las clases: nunca se ofrecen como suplentes de su propia clase. */
+export function titularIds(coverage: Pick<Coverage, 'series'>): Set<string> {
+  return new Set(coverage.series.map((s) => s.titularId))
 }

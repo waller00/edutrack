@@ -108,26 +108,35 @@ r.post("/period", authGuard, requirePermission("events.update", "all"), async (r
 });
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const periodQuery = z.object({
-  userId: z.string().uuid(),
+/** Qué se cubre: un docente, un curso y materia, o una sola clase. */
+const periodFields = z.object({
+  userId: z.string().uuid().optional(),
+  courseId: z.string().uuid().optional(),
+  subjectId: z.string().uuid().optional(),
+  eventId: z.string().uuid().optional(),
+  schoolYearId: z.string().uuid().optional(),
   from: ymd,
   to: ymd,
   reason: z.string().trim().max(200).optional(),
 });
-const periodCoverageSchema = periodQuery.extend({
+const hasTarget = (v: { userId?: string; courseId?: string; subjectId?: string; eventId?: string }) =>
+  Boolean(v.userId || v.eventId || (v.courseId && v.subjectId));
+const TARGET_MESSAGE = { message: "Elegí un docente, un curso y materia o una clase" };
+const periodQuery = periodFields.refine(hasTarget, TARGET_MESSAGE);
+const periodCoverageSchema = periodFields.extend({
   assignments: z
     .array(z.object({ eventId: z.string().uuid(), substituteUserId: z.string().uuid(), dates: z.array(ymd).max(400).optional() }))
     .min(1)
     .max(100),
-});
+}).refine(hasTarget, TARGET_MESSAGE);
 
 /** Suplencia por período sin licencia: las clases del docente entre dos días y quién cubre cada una. */
 r.get("/coverage", authGuard, requirePermission("events.read", "all"), async (req, res) => {
   const parsed = periodQuery.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ message: "Datos inválidos", errors: parsed.error.errors });
   try {
-    const { userId, from, to, reason } = parsed.data;
-    return res.json(await loadPeriodCoverage({ userId, from, to, reason }));
+    const { userId, courseId, subjectId, eventId, schoolYearId, from, to, reason } = parsed.data;
+    return res.json(await loadPeriodCoverage({ userId, courseId, subjectId, eventId, schoolYearId, from, to, reason }));
   } catch (error: any) {
     if (!error?.statusCode) console.error("Error consultando la suplencia por período:", error);
     return substitutionError(res, error);
@@ -139,9 +148,9 @@ r.post("/coverage", authGuard, requirePermission("events.update", "all"), async 
   const parsed = periodCoverageSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: "Datos inválidos", errors: parsed.error.errors });
   try {
-    const { userId, from, to, reason, assignments } = parsed.data;
+    const { userId, courseId, subjectId, eventId, schoolYearId, from, to, reason, assignments } = parsed.data;
     const result = await assignPeriodCoverage(
-      { userId, from, to, reason },
+      { userId, courseId, subjectId, eventId, schoolYearId, from, to, reason },
       assignments.map((a) => ({ eventId: a.eventId, substituteUserId: a.substituteUserId, dates: a.dates })),
       { actorUserId: req.user?.id ?? req.user?.sub ?? null, req },
     );

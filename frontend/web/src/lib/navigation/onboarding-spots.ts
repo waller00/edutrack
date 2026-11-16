@@ -134,7 +134,7 @@ export const SCREEN_SPOTS: Partial<Record<ModuleId, Spot[]>> = {
     {
       target: 'agenda.period-coverage',
       title: 'Suplencia por período',
-      text: 'Para cubrir a un docente varios días sin licencia: a quién, el período y quién da cada clase.',
+      text: 'Para cubrir varios días sin licencia: a un docente, un curso y materia o una sola clase, el período y quién da cada clase.',
       permission: { id: 'events.update', scope: 'all' },
     },
   ],

@@ -7,11 +7,13 @@ vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
 const mockedApi = vi.mocked(api)
 
 const COVERAGE = {
-  period: { leaveId: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', reason: 'Licencia médica', active: true },
+  period: { leaveId: 'l1', scope: 'teacher', userId: 'mariana', label: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', reason: 'Licencia médica', active: true },
   series: [
     {
       eventId: 'bio',
       title: 'Biología - 7.º EBI',
+      titularId: 'mariana',
+      titularName: 'Mariana Machado',
       courseName: '7 EBI',
       subjectName: 'Biología',
       daysOfWeek: [2, 4],
@@ -26,6 +28,8 @@ const COVERAGE = {
     {
       eventId: 'fis',
       title: 'Física - 8.º EBI',
+      titularId: 'mariana',
+      titularName: 'Mariana Machado',
       courseName: '8 EBI',
       subjectName: 'Física',
       daysOfWeek: [1],
@@ -130,7 +134,7 @@ describe('CoveragePanel: licencia', () => {
   it('sin clases en esos días lo dice; un error se muestra', async () => {
     mockedApi.mockImplementation(async () => ({ ...COVERAGE, series: [] }) as never)
     setup()
-    expect(await screen.findByText('Mariana Machado no tiene clases en esos días.')).toBeInTheDocument()
+    expect(await screen.findByText('Mariana Machado: no hay clases en esos días.')).toBeInTheDocument()
   })
 
   it('si falla la carga, lo dice', async () => {
@@ -157,7 +161,7 @@ describe('CoveragePanel: suplencia por período, sin licencia', () => {
     mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/substitutions/coverage' && init?.method === 'POST') return { created: 1, skipped: 0 } as never
       if (url.startsWith('/substitutions/coverage?')) {
-        return { ...COVERAGE, period: { leaveId: null, userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-23', to: '2026-11-27', reason: 'Curso', active: true } } as never
+        return { ...COVERAGE, period: { leaveId: null, scope: 'teacher', userId: 'mariana', label: 'Mariana Machado', from: '2026-11-23', to: '2026-11-27', reason: 'Curso', active: true } } as never
       }
       return {} as never
     })
@@ -191,7 +195,62 @@ describe('CoveragePanel: suplencia por período, sin licencia', () => {
     )
     expect(onSaved).toHaveBeenCalledWith('✅ Suplencias asignadas: 1 clase.')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cambiar docente o período' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cambiar qué se cubre o el período' }))
     expect(screen.getByLabelText('A quién se cubre')).toBeInTheDocument()
+  })
+})
+
+describe('CoveragePanel: un curso y materia, o una sola clase', () => {
+  const COURSES = [{ id: 'c7', name: '7 EBI' }]
+  const loadSubjects = vi.fn(async () => [{ id: 'sbio', name: 'Biología' }])
+  const GROUP = { ...COVERAGE, period: { leaveId: null, scope: 'group', userId: null, label: 'Biología · 7 EBI', from: '2026-11-23', to: '2026-11-27', reason: 'Suplencia', active: true } }
+
+  afterEach(() => vi.useRealTimers())
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-20T15:00:00.000Z'))
+    mockedApi.mockReset()
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/substitutions/coverage' && init?.method === 'POST') return { created: 1, skipped: 0 } as never
+      if (url.includes('eventId=bio')) return { ...GROUP, period: { ...GROUP.period, scope: 'event', label: 'Biología - 7.º EBI' }, series: [COVERAGE.series[0]] } as never
+      if (url.startsWith('/substitutions/coverage?')) return GROUP as never
+      return {} as never
+    })
+  })
+
+  async function pickGroup(mode: RegExp) {
+    render(<CoveragePanel source={{ kind: 'period' }} teachers={TEACHERS} courses={COURSES} loadSubjects={loadSubjects} schoolYearId="sy26" onClose={vi.fn()} onSaved={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: mode }))
+    fireEvent.change(screen.getByLabelText('Curso'), { target: { value: 'c7' } })
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Biología' })).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Materia'), { target: { value: 'sbio' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Período/ }))
+    fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '23/11/2026' } })
+    fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '27/11/2026' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ver las clases' }))
+  }
+
+  it('curso y materia: todas sus clases, cada una con su titular', async () => {
+    await pickGroup(/Un curso y materia/)
+    expect(await screen.findByText('Biología · 7 EBI', { selector: 'p' })).toBeInTheDocument()
+    expect(mockedApi).toHaveBeenCalledWith('/substitutions/coverage?courseId=c7&subjectId=sbio&schoolYearId=sy26&from=2026-11-23&to=2026-11-27')
+    expect(screen.getAllByText(/Titular: Mariana Machado/).length).toBeGreaterThan(0)
+    fireEvent.change(screen.getByLabelText('Suplente', { selector: '#coverage-bio' }), { target: { value: 'silvana' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar suplencias' }))
+    await waitFor(() =>
+      expect(mockedApi).toHaveBeenCalledWith('/substitutions/coverage', expect.objectContaining({ body: expect.stringContaining('"courseId":"c7","subjectId":"sbio","schoolYearId":"sy26"') })),
+    )
+  })
+
+  it('una clase: se elige entre las del curso y materia, y se cubre sólo esa', async () => {
+    await pickGroup(/Una clase/)
+    const select = await screen.findByLabelText('Clase')
+    expect(screen.queryByRole('button', { name: 'Asignar suplencias' })).toBeNull()
+    fireEvent.change(select, { target: { value: 'bio' } })
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith(expect.stringContaining('/substitutions/coverage?eventId=bio&from=2026-11-23')))
+    expect(await screen.findByText('Biología - 7.º EBI · del 23/11/2026 al 27/11/2026 · Suplencia')).toBeInTheDocument()
+    expect(screen.queryByText('Física · 8 EBI')).toBeNull()
   })
 })

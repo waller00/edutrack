@@ -244,8 +244,8 @@ docker compose up -d --build auth  # rebuild solo el backend
 
 > **Cubrir a un docente por un período funciona igual con o sin licencia** (`services/leave-coverage.ts`,
 > `components/admin/substitutions/CoveragePanel.tsx`): Licencias → «Suplencias» (se abre solo al
-> crear la licencia de un docente) o Agenda → «Suplencia por período» (sin licencia: a quién, período
-> con el calendario de rango y motivo). Lista sus clases de esos días y asigna suplente, período y
+> crear la licencia de un docente) o Agenda → «Suplencia por período» (sin licencia: un docente, un
+> curso y materia o una sola clase de ese curso y materia; período con el calendario de rango y motivo). Lista sus clases de esos días y asigna suplente, período y
 > días por clase: cada día es un `createSubstitution`, así que la clase queda suplida, el suplente
 > marca y pasa la lista, entra a la libreta y a Moodle por ese tiempo, y recibe un aviso. Lo único
 > que cambia con licencia: la suplencia la recuerda (`Substitution.medicalLeaveId`) y al titular la

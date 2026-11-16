@@ -14,11 +14,13 @@ import {
 } from './leave-coverage'
 
 const COVERAGE: Coverage = {
-  period: { leaveId: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', reason: 'Licencia médica', active: true },
+  period: { leaveId: 'l1', scope: 'teacher', userId: 'mariana', label: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', reason: 'Licencia médica', active: true },
   series: [
     {
       eventId: 'bio',
       title: 'Biología - 7.º EBI',
+      titularId: 'mariana',
+      titularName: 'Mariana Machado',
       courseName: '7 EBI',
       subjectName: 'Biología',
       daysOfWeek: [4, 2],
@@ -31,7 +33,7 @@ const COVERAGE: Coverage = {
         { ymd: '2026-11-26', past: false, substitution: null },
       ],
     },
-    { eventId: 'reu', title: 'Reunión', courseName: null, subjectName: null, daysOfWeek: [1], startTime: null, endTime: null, occurrences: [{ ymd: '2026-11-23', past: false, substitution: null }] },
+    { eventId: 'reu', title: 'Reunión', titularId: 'mariana', titularName: 'Mariana Machado', courseName: null, subjectName: null, daysOfWeek: [1], startTime: null, endTime: null, occurrences: [{ ymd: '2026-11-23', past: false, substitution: null }] },
   ],
 }
 

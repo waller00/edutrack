@@ -216,6 +216,16 @@ describe("substitutions routes", () => {
       expect((await request(app()).get("/substitutions/coverage?userId=x").set("Authorization", `Bearer ${tok()}`)).status).toBe(400);
     });
 
+    it("también por curso y materia, o una clase; sin qué cubrir es 400", async () => {
+      coverageMock.loadPeriodCoverage.mockResolvedValue({ period: { leaveId: null, scope: "group" }, series: [] });
+      await request(app()).get(`/substitutions/coverage?courseId=${USER}&subjectId=${EVENT}&from=2026-11-23&to=2026-11-27`).set("Authorization", `Bearer ${tok()}`).expect(200);
+      expect(coverageMock.loadPeriodCoverage).toHaveBeenCalledWith(expect.objectContaining({ courseId: USER, subjectId: EVENT, userId: undefined }));
+      await request(app()).get(`/substitutions/coverage?eventId=${EVENT}&from=2026-11-23&to=2026-11-27`).set("Authorization", `Bearer ${tok()}`).expect(200);
+      expect(coverageMock.loadPeriodCoverage).toHaveBeenLastCalledWith(expect.objectContaining({ eventId: EVENT }));
+      expect((await request(app()).get("/substitutions/coverage?from=2026-11-23&to=2026-11-27").set("Authorization", `Bearer ${tok()}`)).status).toBe(400);
+      expect((await request(app()).get(`/substitutions/coverage?courseId=${USER}&from=2026-11-23&to=2026-11-27`).set("Authorization", `Bearer ${tok()}`)).status).toBe(400);
+    });
+
     it("POST /substitutions/coverage asigna; el error de negocio con su texto", async () => {
       coverageMock.assignPeriodCoverage.mockResolvedValue({ created: 2, skipped: 0 });
       const body = { userId: USER, from: "2026-11-23", to: "2026-11-27", reason: "Curso", assignments: [{ eventId: EVENT, substituteUserId: SUB }] };

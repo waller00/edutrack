@@ -18,6 +18,7 @@ import {
   selectedCount,
   seriesLabel,
   seriesSchedule,
+  titularIds,
   type Coverage,
   type CoverageSeries,
   type DateRange,
@@ -27,29 +28,52 @@ import {
 const TITLE_ID = 'coverage-panel-title'
 
 type Teacher = { id: string; name: string }
+type Option = { id: string; name: string }
 
 /** De dónde sale el período: una licencia, o uno que se elige acá (sin licencia). */
 export type CoverageSource = { kind: 'leave'; leaveId: string } | { kind: 'period' }
 
-type PeriodForm = { userId: string; range: DateRange; reason: string }
+/** Sin licencia se cubre a un docente, un curso y materia, o una sola clase de ese curso y materia. */
+type TargetMode = 'teacher' | 'group' | 'event'
+
+type PeriodForm = { mode: TargetMode; userId: string; courseId: string; subjectId: string; eventId: string; range: DateRange; reason: string }
 
 type Props = {
   /** `null` cierra el panel. */
   source: CoverageSource | null
   teachers: readonly Teacher[]
+  /** Para cubrir por curso y materia: los cursos del ciclo y cómo traer sus materias. */
+  courses?: readonly Option[]
+  loadSubjects?: (courseId: string) => Promise<Option[]>
+  /** El ciclo elegido en la pantalla; si no, el activo. */
+  schoolYearId?: string | null
   onClose: () => void
   onSaved: (message: string) => void
 }
 
 const ymdLabel = (ymd: string) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}`
 
-const EMPTY_FORM: PeriodForm = { userId: '', range: { startDate: '', endDate: '' }, reason: '' }
+const EMPTY_FORM: PeriodForm = { mode: 'teacher', userId: '', courseId: '', subjectId: '', eventId: '', range: { startDate: '', endDate: '' }, reason: '' }
 
-function coverageUrl(source: CoverageSource, form: PeriodForm): string {
+/** Qué se manda para decir qué se cubre (lo mismo al consultar y al asignar). */
+function targetFields(form: PeriodForm, schoolYearId?: string | null): Record<string, string> {
+  if (form.mode === 'teacher') return { userId: form.userId }
+  const group: Record<string, string> = { courseId: form.courseId, subjectId: form.subjectId, ...(schoolYearId ? { schoolYearId } : {}) }
+  return form.mode === 'event' && form.eventId ? { eventId: form.eventId } : group
+}
+
+function coverageUrl(source: CoverageSource, form: PeriodForm, schoolYearId?: string | null): string {
   if (source.kind === 'leave') return `/medical-leaves/${source.leaveId}/coverage`
-  const q = new URLSearchParams({ userId: form.userId, from: form.range.startDate, to: form.range.endDate })
+  const q = new URLSearchParams({ ...targetFields(form, schoolYearId), from: form.range.startDate, to: form.range.endDate })
   if (form.reason.trim()) q.set('reason', form.reason.trim())
   return `/substitutions/coverage?${q}`
+}
+
+/** Ya se eligió qué se cubre y el período. */
+function formReady(form: PeriodForm): boolean {
+  const dates = Boolean(form.range.startDate && form.range.endDate)
+  if (form.mode === 'teacher') return dates && Boolean(form.userId)
+  return dates && Boolean(form.courseId && form.subjectId)
 }
 
 /**
@@ -59,7 +83,7 @@ function coverageUrl(source: CoverageSource, form: PeriodForm): string {
  * lista y marca, y entra a la libreta y a Moodle por ese tiempo. Lo único que cambia con licencia
  * es que al titular la ausencia le cuenta justificada.
  */
-export default function CoveragePanel({ source, teachers, onClose, onSaved }: Props) {
+export default function CoveragePanel({ source, teachers, courses = [], loadSubjects, schoolYearId, onClose, onSaved }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null)
   const [form, setForm] = useState<PeriodForm>(EMPTY_FORM)
   const [coverage, setCoverage] = useState<Coverage | null>(null)
@@ -73,7 +97,7 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
     setLoading(true)
     setError('')
     try {
-      const data = await api<Coverage>(coverageUrl(from, periodForm))
+      const data = await api<Coverage>(coverageUrl(from, periodForm, schoolYearId))
       setCoverage(data)
       if (!keepChoices) setChoices(defaultChoices(data, getTodayYmdInUruguay()))
     } catch (e: unknown) {
@@ -81,7 +105,7 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [schoolYearId])
 
   const leaveId = source?.kind === 'leave' ? source.leaveId : null
   useEffect(() => {
@@ -92,11 +116,14 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
   }, [leaveId, source?.kind, load])
 
   const period = coverage?.period
-  const options = teachers.filter((t) => t.id !== period?.userId)
+  // Nadie suplanta a quien da la clase; "para todas", ninguno de los titulares.
+  const titulars = coverage ? titularIds(coverage) : new Set<string>()
+  const options = teachers.filter((t) => !titulars.has(t.id))
   const toCover = selectedCount(choices)
   const today = getTodayYmdInUruguay()
   const presets = coverage ? rangePresets(coverage, today) : []
-  const formReady = Boolean(form.userId && form.range.startDate && form.range.endDate)
+  // "Una clase": primero se ven las del curso y materia, y se elige una.
+  const choosingClass = source?.kind === 'period' && form.mode === 'event' && !form.eventId && coverage !== null
 
   function setChoice(eventId: string, patch: Partial<SeriesChoice>) {
     setChoices((prev) => ({ ...prev, [eventId]: { ...(prev[eventId] ?? { substituteUserId: '', range: { startDate: '', endDate: '' }, dates: [] }), ...patch } }))
@@ -134,7 +161,7 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
           ? await api<{ created: number; skipped: number }>(`/medical-leaves/${source.leaveId}/coverage`, { method: 'POST', body: JSON.stringify({ assignments }) })
           : await api<{ created: number; skipped: number }>('/substitutions/coverage', {
               method: 'POST',
-              body: JSON.stringify({ userId: coverage.period.userId, from: coverage.period.from, to: coverage.period.to, reason: coverage.period.reason, assignments }),
+              body: JSON.stringify({ ...targetFields(form, schoolYearId), from: coverage.period.from, to: coverage.period.to, reason: coverage.period.reason, assignments }),
             })
       const skipped = res.skipped > 0 ? ` (${res.skipped} ya estaban cubiertas)` : ''
       onSaved(`✅ Suplencias asignadas: ${res.created} ${res.created === 1 ? 'clase' : 'clases'}${skipped}.`)
@@ -162,8 +189,14 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
 
   const title = source?.kind === 'leave' ? 'Suplencias de la licencia' : 'Suplencia por período'
   const justified = period?.leaveId
-    ? `la falta de ${period.userName} la justifica la licencia`
-    : `a ${period?.userName ?? ''} la falta le cuenta sin justificar, salvo que tenga licencia esos días`
+    ? `la falta de ${period.label} la justifica la licencia`
+    : 'al titular la falta le cuenta sin justificar, salvo que tenga licencia esos días'
+
+  function chooseClass(eventId: string) {
+    const next = { ...form, eventId }
+    setForm(next)
+    if (source && eventId) void load(source, next)
+  }
 
   return (
     <SidePanel open={source !== null} onClose={onClose} labelledBy={TITLE_ID} initialFocusRef={closeRef} widthClass="max-w-xl">
@@ -175,7 +208,7 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
             </h2>
             {period && (
               <p className="text-gray-500">
-                {period.userName} · del {ymdLabel(period.from)} al {ymdLabel(period.to)}
+                {period.label} · del {ymdLabel(period.from)} al {ymdLabel(period.to)}
                 {period.leaveId ? '' : ` · ${period.reason}`}
               </p>
             )}
@@ -190,16 +223,40 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
             <PeriodFormFields
               form={form}
               teachers={teachers}
-              ready={formReady}
+              courses={courses}
+              loadSubjects={loadSubjects}
+              ready={formReady(form)}
               loading={loading}
               onChange={setForm}
               onSubmit={() => void load(source, form)}
             />
           )}
           {source?.kind === 'period' && coverage && (
-            <button type="button" className="text-xs font-medium text-emerald-700 hover:underline" onClick={() => setCoverage(null)}>
-              Cambiar docente o período
+            <button
+              type="button"
+              className="text-xs font-medium text-emerald-700 hover:underline"
+              onClick={() => {
+                setCoverage(null)
+                setForm((prev) => ({ ...prev, eventId: '' }))
+              }}
+            >
+              Cambiar qué se cubre o el período
             </button>
+          )}
+          {choosingClass && coverage.series.length > 0 && (
+            <div>
+              <label htmlFor="coverage-class" className="mb-1 block text-sm font-medium text-slate-700">
+                Clase
+              </label>
+              <select id="coverage-class" className="input-field" value="" onChange={(e) => chooseClass(e.target.value)}>
+                <option value="">Elegí la clase…</option>
+                {coverage.series.map((s) => (
+                  <option key={s.eventId} value={s.eventId}>
+                    {seriesSchedule(s)} · {s.titularName}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
           {loading && !coverage && source?.kind === 'leave' && (
             <p className="flex items-center gap-2 text-gray-500">
@@ -211,8 +268,8 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
               {error}
             </p>
           )}
-          {coverage && coverage.series.length === 0 && <p className="text-gray-600">{coverage.period.userName} no tiene clases en esos días.</p>}
-          {coverage && coverage.series.length > 0 && (
+          {coverage && coverage.series.length === 0 && <p className="text-gray-600">{coverage.period.label}: no hay clases en esos días.</p>}
+          {coverage && coverage.series.length > 0 && !choosingClass && (
             <>
               <p className="text-gray-600">
                 Cada día cubierto queda como clase suplida: {justified}. El suplente pasa la lista, marca en esas clases y entra a
@@ -241,8 +298,9 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
                   <SeriesCard
                     key={series.eventId}
                     series={series}
+                    showTitular={coverage.period.scope !== 'teacher'}
                     choice={choices[series.eventId] ?? { substituteUserId: '', range: { startDate: '', endDate: '' }, dates: [] }}
-                    options={options}
+                    options={options.filter((t) => t.id !== series.titularId)}
                     presets={presets}
                     removingId={removingId}
                     onSubstitute={(id) => setChoice(series.eventId, { substituteUserId: id })}
@@ -256,7 +314,7 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
           )}
         </div>
 
-        {coverage && coverage.series.length > 0 && (
+        {coverage && coverage.series.length > 0 && !choosingClass && (
           <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-gray-100 px-4 py-3">
             <span className="text-gray-600">{toCover === 0 ? 'Elegí suplente y días.' : `Se van a cubrir ${toCover} ${toCover === 1 ? 'clase' : 'clases'}.`}</span>
             <button type="button" className="btn-primary text-sm" disabled={toCover === 0 || saving} onClick={() => void save()}>
@@ -269,30 +327,99 @@ export default function CoveragePanel({ source, teachers, onClose, onSaved }: Pr
   )
 }
 
-/** Sin licencia: a quién se cubre, en qué período y por qué. */
+const MODES: Array<{ id: TargetMode; label: string }> = [
+  { id: 'teacher', label: 'Un docente' },
+  { id: 'group', label: 'Un curso y materia' },
+  { id: 'event', label: 'Una clase' },
+]
+
+/** Sin licencia: qué se cubre (un docente, un curso y materia, o una clase), en qué período y por qué. */
 function PeriodFormFields({
   form,
   teachers,
+  courses,
+  loadSubjects,
   ready,
   loading,
   onChange,
   onSubmit,
-}: Readonly<{ form: PeriodForm; teachers: readonly Teacher[]; ready: boolean; loading: boolean; onChange: (form: PeriodForm) => void; onSubmit: () => void }>) {
+}: Readonly<{
+  form: PeriodForm
+  teachers: readonly Teacher[]
+  courses: readonly Option[]
+  loadSubjects?: (courseId: string) => Promise<Option[]>
+  ready: boolean
+  loading: boolean
+  onChange: (form: PeriodForm) => void
+  onSubmit: () => void
+}>) {
+  const [subjects, setSubjects] = useState<Option[]>([])
+  useEffect(() => {
+    setSubjects([])
+    if (form.courseId && loadSubjects) {
+      loadSubjects(form.courseId)
+        .then(setSubjects)
+        .catch(() => setSubjects([]))
+    }
+  }, [form.courseId, loadSubjects])
+
   return (
     <div className="space-y-3">
-      <div>
-        <label htmlFor="coverage-titular" className="mb-1 block text-sm font-medium text-slate-700">
-          A quién se cubre
-        </label>
-        <select id="coverage-titular" className="input-field" value={form.userId} onChange={(e) => onChange({ ...form, userId: e.target.value })}>
-          <option value="">Elegir docente…</option>
-          {teachers.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
+      <fieldset>
+        <legend className="mb-1 text-sm font-medium text-slate-700">Qué se cubre</legend>
+        <div className="flex flex-wrap gap-2">
+          {MODES.map((m) => (
+            <label key={m.id} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1.5 has-[:checked]:border-indigo-400 has-[:checked]:bg-indigo-50">
+              <input type="radio" name="coverage-mode" checked={form.mode === m.id} onChange={() => onChange({ ...form, mode: m.id, eventId: '' })} />
+              {m.label}
+            </label>
           ))}
-        </select>
-      </div>
+        </div>
+      </fieldset>
+      {form.mode === 'teacher' ? (
+        <div>
+          <label htmlFor="coverage-titular" className="mb-1 block text-sm font-medium text-slate-700">
+            A quién se cubre
+          </label>
+          <select id="coverage-titular" className="input-field" value={form.userId} onChange={(e) => onChange({ ...form, userId: e.target.value })}>
+            <option value="">Elegir docente…</option>
+            {teachers.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="coverage-course" className="mb-1 block text-sm font-medium text-slate-700">
+              Curso
+            </label>
+            <select id="coverage-course" className="input-field" value={form.courseId} onChange={(e) => onChange({ ...form, courseId: e.target.value, subjectId: '' })}>
+              <option value="">Elegir curso…</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="coverage-subject" className="mb-1 block text-sm font-medium text-slate-700">
+              Materia
+            </label>
+            <select id="coverage-subject" className="input-field" value={form.subjectId} disabled={!form.courseId} onChange={(e) => onChange({ ...form, subjectId: e.target.value })}>
+              <option value="">Elegir materia…</option>
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
       <DateRangePicker label="Período" startDate={form.range.startDate} endDate={form.range.endDate} presets={[]} onChange={(range) => onChange({ ...form, range })} />
       <div>
         <label htmlFor="coverage-reason" className="mb-1 block text-sm font-medium text-slate-700">
@@ -308,7 +435,7 @@ function PeriodFormFields({
         />
       </div>
       <button type="button" className="btn-primary text-sm" disabled={!ready || loading} onClick={onSubmit}>
-        <PendingButtonContent pending={loading} pendingText="Buscando…" idle="Ver sus clases" />
+        <PendingButtonContent pending={loading} pendingText="Buscando…" idle={form.mode === 'teacher' ? 'Ver sus clases' : 'Ver las clases'} />
       </button>
     </div>
   )
@@ -316,6 +443,7 @@ function PeriodFormFields({
 
 function SeriesCard({
   series,
+  showTitular,
   choice,
   options,
   presets,
@@ -326,6 +454,7 @@ function SeriesCard({
   onRemove,
 }: Readonly<{
   series: CoverageSeries
+  showTitular: boolean
   choice: SeriesChoice
   options: readonly Teacher[]
   presets: Array<DateRange & { label: string }>
@@ -340,7 +469,10 @@ function SeriesCard({
     <li className="space-y-2 rounded-xl border border-gray-200 p-3">
       <div>
         <p className="font-medium text-gray-900">{seriesLabel(series)}</p>
-        <p className="text-xs text-gray-500">{seriesSchedule(series)}</p>
+        <p className="text-xs text-gray-500">
+          {seriesSchedule(series)}
+          {showTitular ? ` · Titular: ${series.titularName}` : ''}
+        </p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>

@@ -802,6 +802,15 @@ function AdminEventsContent() {
     }
   }
 
+  /** Las materias de un curso, para "Suplencia por período" por curso y materia. */
+  const loadCoverageSubjects = useCallback(
+    async (courseId: string) => {
+      const list = await api<SubjectOpt[]>(withSchoolYear(`/courses/${courseId}/subjects`, coursePickerQuery))
+      return (Array.isArray(list) ? list : []).map((s) => ({ id: s.id, name: s.name }))
+    },
+    [coursePickerQuery],
+  )
+
   const loadCourses = useCallback(async () => {
     try {
       const c = await api<CourseOpt[]>(withSchoolYear('/courses', coursePickerQuery))
@@ -2048,6 +2057,9 @@ function AdminEventsContent() {
         <CoveragePanel
           source={periodCoverageOpen ? { kind: 'period' } : null}
           teachers={users.filter((u) => isAssignableUser(u) && u.role === 'TEACHER').map((u) => ({ id: u.id, name: u.name || u.username || u.email }))}
+          courses={courses.map((c) => ({ id: c.id, name: c.name }))}
+          loadSubjects={loadCoverageSubjects}
+          schoolYearId={syCtx && !syCtx.allYears ? syCtx.selectedId ?? syCtx.activeId ?? null : null}
           onClose={() => {
             setPeriodCoverageOpen(false)
             void loadEvents()

@@ -314,7 +314,9 @@ Registro **sin login obligatorio** del alumnado:
 ### 10 bis. Quién cubre las clases: suplencias por período (con o sin licencia)
 
 **Con licencia:** `/admin/licenses` → «Suplencias» en la licencia de un docente (se abre solo al crearla).
-**Sin licencia:** `/admin/events` → «Suplencia por período» (a quién se cubre, período y motivo).
+**Sin licencia:** `/admin/events` → «Suplencia por período»: qué se cubre (un docente, un curso y materia
+o una sola clase de ese curso y materia), período y motivo. Con curso y materia cada clase muestra su
+titular, y nadie suple su propia clase.
 **Permiso:** `events.update` con alcance `all` (con licencia, además `licenses.update`): Administración y Secretaría.
 
 - Es el mismo panel en los dos casos: las clases del docente en esos días, cada una con su suplente,
