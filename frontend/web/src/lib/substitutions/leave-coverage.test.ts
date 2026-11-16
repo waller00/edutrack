@@ -10,11 +10,11 @@ import {
   seriesLabel,
   seriesSchedule,
   uncoveredCount,
-  type LeaveCoverage,
+  type Coverage,
 } from './leave-coverage'
 
-const COVERAGE: LeaveCoverage = {
-  leave: { id: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', status: 'ACTIVE', reason: 'Licencia médica' },
+const COVERAGE: Coverage = {
+  period: { leaveId: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', reason: 'Licencia médica', active: true },
   series: [
     {
       eventId: 'bio',

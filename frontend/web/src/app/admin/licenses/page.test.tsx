@@ -418,7 +418,7 @@ describe('LicensesPage: ciclos, páginas y totales', () => {
 describe('LicensesPage: suplencias de la licencia', () => {
   const COVERER = { me: { role: 'ADMIN', permissions: [{ id: 'licenses.create', scope: 'all' as const }, { id: 'licenses.update', scope: 'all' as const }, { id: 'events.update', scope: 'all' as const }] }, loading: false, error: false, refresh: vi.fn() }
   const COVERAGE = {
-    leave: { id: 'lic1', userId: 'u1', userName: 'Ana G', from: '2025-01-01', to: '2025-01-03', status: 'ACTIVE', reason: 'Licencia médica' },
+    period: { leaveId: 'lic1', userId: 'u1', userName: 'Ana G', from: '2025-01-01', to: '2025-01-03', reason: 'Licencia médica', active: true },
     series: [{ eventId: 'bio', title: 'Biología', courseName: '7 EBI', subjectName: 'Biología', daysOfWeek: [3], startTime: null, endTime: null, occurrences: [{ ymd: '2025-01-01', past: false, substitution: null }] }],
   }
 

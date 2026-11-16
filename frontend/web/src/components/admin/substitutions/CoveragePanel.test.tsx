@@ -1,13 +1,13 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import LeaveCoveragePanel from './LeaveCoveragePanel'
+import CoveragePanel from './CoveragePanel'
 import { api } from '@/lib/api/client'
 
 vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
 const mockedApi = vi.mocked(api)
 
 const COVERAGE = {
-  leave: { id: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', status: 'ACTIVE', reason: 'Licencia médica' },
+  period: { leaveId: 'l1', userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', reason: 'Licencia médica', active: true },
   series: [
     {
       eventId: 'bio',
@@ -42,11 +42,11 @@ const TEACHERS = [
 ]
 
 function setup(onSaved = vi.fn(), onClose = vi.fn()) {
-  render(<LeaveCoveragePanel leaveId="l1" teachers={TEACHERS} onClose={onClose} onSaved={onSaved} />)
+  render(<CoveragePanel source={{ kind: 'leave', leaveId: 'l1' }} teachers={TEACHERS} onClose={onClose} onSaved={onSaved} />)
   return { onSaved, onClose }
 }
 
-describe('LeaveCoveragePanel', () => {
+describe('CoveragePanel: licencia', () => {
   afterEach(() => vi.useRealTimers())
 
   beforeEach(() => {
@@ -72,7 +72,7 @@ describe('LeaveCoveragePanel', () => {
     expect(screen.getByRole('checkbox', { name: /Mar 24\/11/ })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /Mar 17\/11/ })).not.toBeChecked()
     // La titular no se ofrece como suplente.
-    const select = screen.getByLabelText('Suplente', { selector: '#leave-coverage-bio' })
+    const select = screen.getByLabelText('Suplente', { selector: '#coverage-bio' })
     expect(within(select).queryByText('Mariana Machado')).toBeNull()
   })
 
@@ -144,5 +144,54 @@ describe('LeaveCoveragePanel', () => {
     await screen.findByText('Biología · 7 EBI')
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
     expect(onClose).toHaveBeenCalled()
+  })
+})
+
+describe('CoveragePanel: suplencia por período, sin licencia', () => {
+  afterEach(() => vi.useRealTimers())
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-20T15:00:00.000Z'))
+    mockedApi.mockReset()
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/substitutions/coverage' && init?.method === 'POST') return { created: 1, skipped: 0 } as never
+      if (url.startsWith('/substitutions/coverage?')) {
+        return { ...COVERAGE, period: { leaveId: null, userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-23', to: '2026-11-27', reason: 'Curso', active: true } } as never
+      }
+      return {} as never
+    })
+  })
+
+  it('pide a quién, período y motivo; después funciona igual y el titular queda sin justificar', async () => {
+    const onSaved = vi.fn()
+    render(<CoveragePanel source={{ kind: 'period' }} teachers={TEACHERS} onClose={vi.fn()} onSaved={onSaved} />)
+    expect(screen.getByRole('dialog', { name: 'Suplencia por período' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Ver sus clases' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('A quién se cubre'), { target: { value: 'mariana' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Período/ }))
+    fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '23/11/2026' } })
+    fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '27/11/2026' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
+    fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'Curso' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ver sus clases' }))
+
+    expect(await screen.findByText('Biología · 7 EBI')).toBeInTheDocument()
+    expect(mockedApi).toHaveBeenCalledWith('/substitutions/coverage?userId=mariana&from=2026-11-23&to=2026-11-27&reason=Curso')
+    expect(screen.getByText(/la falta le cuenta sin justificar, salvo que tenga licencia/)).toBeInTheDocument()
+    expect(screen.getByText('Mariana Machado · del 23/11/2026 al 27/11/2026 · Curso')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Suplente', { selector: '#coverage-bio' }), { target: { value: 'silvana' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar suplencias' }))
+    await waitFor(() =>
+      expect(mockedApi).toHaveBeenCalledWith('/substitutions/coverage', {
+        method: 'POST',
+        body: JSON.stringify({ userId: 'mariana', from: '2026-11-23', to: '2026-11-27', reason: 'Curso', assignments: [{ eventId: 'bio', substituteUserId: 'silvana', dates: ['2026-11-24'] }] }),
+      }),
+    )
+    expect(onSaved).toHaveBeenCalledWith('✅ Suplencias asignadas: 1 clase.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cambiar docente o período' }))
+    expect(screen.getByLabelText('A quién se cubre')).toBeInTheDocument()
   })
 })

@@ -242,12 +242,14 @@ docker compose up -d --build auth  # rebuild solo el backend
 
 > **Dos sistemas de asistencia distintos.** `Attendance` es del **personal** (`userId → User`, marcas biométricas). El pase de lista estudiantil vive en `StudentAttendanceSession` / `StudentAttendanceEntry` / `StudentAttendanceJustification`, con su propio enum `StudentAttendanceStatus`. No mezclarlos: una consulta sobre `Attendance.status` nunca debe contar alumnos.
 
-> **Las suplencias de una licencia son suplencias comunes que recuerdan la licencia**
-> (`Substitution.medicalLeaveId`, `services/leave-coverage.ts`). Licencias → «Suplencias» (panel
-> lateral; se abre solo al crear la licencia de un docente) lista sus clases de esos días y asigna
-> suplente por clase o por días: cada día es un `createSubstitution`, así que la ausencia del titular
-> queda suplida (justificada por la licencia), el suplente marca y pasa la lista, entra a la libreta
-> y a Moodle por ese tiempo, y recibe un aviso. Acortar o dar de baja la licencia borra sus suplencias
+> **Cubrir a un docente por un período funciona igual con o sin licencia** (`services/leave-coverage.ts`,
+> `components/admin/substitutions/CoveragePanel.tsx`): Licencias → «Suplencias» (se abre solo al
+> crear la licencia de un docente) o Agenda → «Suplencia por período» (sin licencia: a quién, período
+> con el calendario de rango y motivo). Lista sus clases de esos días y asigna suplente, período y
+> días por clase: cada día es un `createSubstitution`, así que la clase queda suplida, el suplente
+> marca y pasa la lista, entra a la libreta y a Moodle por ese tiempo, y recibe un aviso. Lo único
+> que cambia con licencia: la suplencia la recuerda (`Substitution.medicalLeaveId`) y al titular la
+> ausencia le cuenta justificada; sin licencia, sin justificar. Acortar o dar de baja la licencia borra sus suplencias
 > que todavía no pasaron (`releaseLeaveCoverage`); las pasadas quedan. El calendario marca «Suplida».
 
 > **El marcado manual del personal es "ahora".** `POST /attendance/register` toma la hora del

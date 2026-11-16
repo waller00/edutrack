@@ -25,6 +25,8 @@ const { prismaMock } = vi.hoisted(() => ({
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
 const { periodMock } = vi.hoisted(() => ({ periodMock: vi.fn() }));
 vi.mock("../services/gradebook-substitution.js", () => ({ createGradeBookSubstitution: periodMock }));
+const { coverageMock } = vi.hoisted(() => ({ coverageMock: { loadPeriodCoverage: vi.fn(), assignPeriodCoverage: vi.fn() } }));
+vi.mock("../services/leave-coverage.js", () => coverageMock);
 vi.mock("../services/non-working-days.js", () => ({
   findNonWorkingDayForDate: vi.fn().mockResolvedValue(null),
   findNonWorkingDayForInstant: vi.fn().mockResolvedValue(null),
@@ -198,6 +200,43 @@ describe("substitutions routes", () => {
       const res = await request(app()).post("/substitutions/period").set("Authorization", `Bearer ${teacher}`).send(body);
       expect(res.status).toBe(403);
       expect(periodMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("suplencia por período, sin licencia", () => {
+    const USER = "33333333-3333-4333-8333-333333333333";
+    const EVENT = "44444444-4444-4444-8444-444444444444";
+    const SUB = "55555555-5555-4555-8555-555555555555";
+
+    it("GET /substitutions/coverage da sus clases de esos días", async () => {
+      coverageMock.loadPeriodCoverage.mockResolvedValue({ period: { leaveId: null }, series: [] });
+      const res = await request(app()).get(`/substitutions/coverage?userId=${USER}&from=2026-11-23&to=2026-11-27&reason=Curso`).set("Authorization", `Bearer ${tok()}`);
+      expect(res.status).toBe(200);
+      expect(coverageMock.loadPeriodCoverage).toHaveBeenCalledWith({ userId: USER, from: "2026-11-23", to: "2026-11-27", reason: "Curso" });
+      expect((await request(app()).get("/substitutions/coverage?userId=x").set("Authorization", `Bearer ${tok()}`)).status).toBe(400);
+    });
+
+    it("POST /substitutions/coverage asigna; el error de negocio con su texto", async () => {
+      coverageMock.assignPeriodCoverage.mockResolvedValue({ created: 2, skipped: 0 });
+      const body = { userId: USER, from: "2026-11-23", to: "2026-11-27", reason: "Curso", assignments: [{ eventId: EVENT, substituteUserId: SUB }] };
+      const res = await request(app()).post("/substitutions/coverage").set("Authorization", `Bearer ${tok()}`).send(body);
+      expect(res.status).toBe(201);
+      expect(coverageMock.assignPeriodCoverage).toHaveBeenCalledWith(
+        { userId: USER, from: "2026-11-23", to: "2026-11-27", reason: "Curso" },
+        [{ eventId: EVENT, substituteUserId: SUB, dates: undefined }],
+        expect.objectContaining({ actorUserId: "admin-1" }),
+      );
+      const { SubstitutionError } = await import("../services/substitution-occurrence.js");
+      coverageMock.assignPeriodCoverage.mockRejectedValue(new SubstitutionError("Esa clase no es del docente en esos días", 400, "NOT_IN_PERIOD"));
+      const bad = await request(app()).post("/substitutions/coverage").set("Authorization", `Bearer ${tok()}`).send(body);
+      expect(bad.status).toBe(400);
+      expect(bad.body.code).toBe("NOT_IN_PERIOD");
+    });
+
+    it("un docente no la registra", async () => {
+      const teacher = signAccessToken({ sub: "t1", email: "t@t.com", role: "TEACHER" });
+      const res = await request(app()).post("/substitutions/coverage").set("Authorization", `Bearer ${teacher}`).send({});
+      expect(res.status).toBe(403);
     });
   });
 });

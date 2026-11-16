@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prismaMock, createMock, notifyMock } = vi.hoisted(() => {
   const prismaMock = {
     medicalLeave: { findUnique: vi.fn() },
+    user: { findUnique: vi.fn() },
     event: { findMany: vi.fn() },
     nonWorkingDay: { findMany: vi.fn() },
     substitution: { findMany: vi.fn(), deleteMany: vi.fn() },
@@ -19,7 +20,7 @@ vi.mock('./substitutions.js', async () => {
   return { createSubstitution: createMock, SubstitutionError }
 })
 
-import { assignLeaveCoverage, coverageSummaries, loadLeaveCoverage, releaseLeaveCoverage } from './leave-coverage.js'
+import { assignLeaveCoverage, assignPeriodCoverage, coverageSummaries, loadLeaveCoverage, loadPeriodCoverage, releaseLeaveCoverage } from './leave-coverage.js'
 import { SubstitutionError } from './substitution-occurrence.js'
 
 // Licencia del lunes 16 al viernes 27 de noviembre (guardada al mediodía UTC, como la pantalla).
@@ -71,7 +72,7 @@ describe('loadLeaveCoverage', () => {
       { id: 's1', eventId: 'ev-bio', date: new Date('2026-11-17T03:00:00.000Z'), substituteUserId: 'silvana', medicalLeaveId: 'lic-1', substitute: { name: 'Silvana Ottonello', email: 's@x' } },
     ])
     const coverage = await loadLeaveCoverage('lic-1', NOW)
-    expect(coverage.leave).toMatchObject({ userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27' })
+    expect(coverage.period).toMatchObject({ leaveId: 'lic-1', userName: 'Mariana Machado', from: '2026-11-16', to: '2026-11-27', active: true })
     expect(coverage.series).toHaveLength(1)
     const [bio] = coverage.series
     expect(bio).toMatchObject({ eventId: 'ev-bio', courseName: '7 EBI', subjectName: 'Biología', daysOfWeek: [2, 4] })
@@ -130,8 +131,8 @@ describe('assignLeaveCoverage', () => {
   it('valida todo antes de crear nada', async () => {
     await expect(
       assignLeaveCoverage('lic-1', [{ eventId: 'ev-bio', substituteUserId: 'silvana' }, { eventId: 'otra', substituteUserId: 'silvana' }], { now: NOW }),
-    ).rejects.toMatchObject({ code: 'NOT_IN_LEAVE' })
-    await expect(assignLeaveCoverage('lic-1', [{ eventId: 'ev-bio', substituteUserId: 'silvana', dates: ['2026-11-18'] }], { now: NOW })).rejects.toMatchObject({ code: 'NOT_IN_LEAVE' })
+    ).rejects.toMatchObject({ code: 'NOT_IN_PERIOD' })
+    await expect(assignLeaveCoverage('lic-1', [{ eventId: 'ev-bio', substituteUserId: 'silvana', dates: ['2026-11-18'] }], { now: NOW })).rejects.toMatchObject({ code: 'NOT_IN_PERIOD' })
     await expect(assignLeaveCoverage('lic-1', [{ eventId: 'ev-bio', substituteUserId: 'mariana' }], { now: NOW })).rejects.toMatchObject({ code: 'SAME_TEACHER' })
     expect(createMock).not.toHaveBeenCalled()
   })
@@ -184,5 +185,35 @@ describe('coverageSummaries', () => {
     expect(map.get('l1')).toEqual({ classes: 3, substitutes: ['Silvana', 'Hernán Garrido'] })
     expect(map.get('l2')).toBeUndefined()
     expect(await coverageSummaries([])).toEqual(new Map())
+  })
+})
+
+describe('suplencia por período, sin licencia', () => {
+  const INPUT = { userId: 'mariana', from: '2026-11-23', to: '2026-11-27', reason: 'Curso de actualización' }
+
+  beforeEach(() => {
+    prismaMock.user.findUnique.mockResolvedValue({ id: 'mariana', name: 'Mariana Machado', email: 'm@liceo.test' })
+  })
+
+  it('lista sus clases de esos días, igual que con licencia', async () => {
+    const coverage = await loadPeriodCoverage(INPUT, NOW)
+    expect(coverage.period).toEqual({ leaveId: null, userId: 'mariana', userName: 'Mariana Machado', from: '2026-11-23', to: '2026-11-27', reason: 'Curso de actualización', active: true })
+    expect(coverage.series[0]!.occurrences.map((o) => o.ymd)).toEqual(['2026-11-24', '2026-11-26'])
+  })
+
+  it('asigna como una suplencia común: sin licencia, la ausencia del titular queda sin justificar', async () => {
+    const result = await assignPeriodCoverage(INPUT, [{ eventId: 'ev-bio', substituteUserId: 'silvana' }], { now: NOW })
+    expect(result).toEqual({ created: 2, skipped: 0 })
+    expect(createMock).toHaveBeenCalledWith(expect.objectContaining({ medicalLeaveId: null, reason: 'Curso de actualización', notes: 'Suplencia por período' }))
+    expect(notifyMock).toHaveBeenCalledWith(['silvana'], expect.objectContaining({ body: 'Vas a cubrir 2 clases de Biología de 7 EBI del 24/11 al 26/11 (cubrís a Mariana Machado).' }))
+  })
+
+  it('sin motivo dice "Suplencia"; fechas inválidas o docente inexistente', async () => {
+    expect((await loadPeriodCoverage({ ...INPUT, reason: '  ' }, NOW)).period.reason).toBe('Suplencia')
+    await expect(loadPeriodCoverage({ ...INPUT, to: '2026-11-20' })).rejects.toMatchObject({ code: 'INVALID_RANGE' })
+    await expect(loadPeriodCoverage({ ...INPUT, from: '2026-1-1' })).rejects.toMatchObject({ code: 'INVALID_RANGE' })
+    await expect(loadPeriodCoverage({ ...INPUT, from: '2025-01-01', to: '2026-12-31' })).rejects.toMatchObject({ code: 'INVALID_RANGE' })
+    prismaMock.user.findUnique.mockResolvedValue(null)
+    await expect(loadPeriodCoverage(INPUT)).rejects.toMatchObject({ statusCode: 404, code: 'USER_NOT_FOUND' })
   })
 })

@@ -7,6 +7,7 @@ import {
   listSubstitutions,
 } from "../services/substitutions.js";
 import { createGradeBookSubstitution } from "../services/gradebook-substitution.js";
+import { assignPeriodCoverage, loadPeriodCoverage } from "../services/leave-coverage.js";
 
 const r = Router();
 
@@ -102,6 +103,51 @@ r.post("/period", authGuard, requirePermission("events.update", "all"), async (r
     return res.status(201).json(result);
   } catch (error: any) {
     if (!error?.statusCode) console.error("Error registrando suplencia por período:", error);
+    return substitutionError(res, error);
+  }
+});
+
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const periodQuery = z.object({
+  userId: z.string().uuid(),
+  from: ymd,
+  to: ymd,
+  reason: z.string().trim().max(200).optional(),
+});
+const periodCoverageSchema = periodQuery.extend({
+  assignments: z
+    .array(z.object({ eventId: z.string().uuid(), substituteUserId: z.string().uuid(), dates: z.array(ymd).max(400).optional() }))
+    .min(1)
+    .max(100),
+});
+
+/** Suplencia por período sin licencia: las clases del docente entre dos días y quién cubre cada una. */
+r.get("/coverage", authGuard, requirePermission("events.read", "all"), async (req, res) => {
+  const parsed = periodQuery.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ message: "Datos inválidos", errors: parsed.error.errors });
+  try {
+    const { userId, from, to, reason } = parsed.data;
+    return res.json(await loadPeriodCoverage({ userId, from, to, reason }));
+  } catch (error: any) {
+    if (!error?.statusCode) console.error("Error consultando la suplencia por período:", error);
+    return substitutionError(res, error);
+  }
+});
+
+/** Asigna suplentes a las clases del período (cada clase, una suplencia común). */
+r.post("/coverage", authGuard, requirePermission("events.update", "all"), async (req, res) => {
+  const parsed = periodCoverageSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: "Datos inválidos", errors: parsed.error.errors });
+  try {
+    const { userId, from, to, reason, assignments } = parsed.data;
+    const result = await assignPeriodCoverage(
+      { userId, from, to, reason },
+      assignments.map((a) => ({ eventId: a.eventId, substituteUserId: a.substituteUserId, dates: a.dates })),
+      { actorUserId: req.user?.id ?? req.user?.sub ?? null, req },
+    );
+    return res.status(201).json(result);
+  } catch (error: any) {
+    if (!error?.statusCode) console.error("Error asignando la suplencia por período:", error);
     return substitutionError(res, error);
   }
 });

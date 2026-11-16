@@ -497,6 +497,20 @@ describe('AdminEvents', () => {
   })
 })
 
+describe('AdminEvents: suplencia por período', () => {
+  it('abre el panel para cubrir a un docente entre dos días, sin licencia', async () => {
+    mockedApi.mockReset()
+    mockedApi.mockImplementation(async (url: string) => {
+      if (String(url).includes('events/all')) return { total: 0, page: 1, pageSize: 20, data: [] }
+      return { data: [] }
+    })
+    render(<AdminEvents />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Suplencia por período' }))
+    expect(await screen.findByRole('dialog', { name: 'Suplencia por período' })).toBeInTheDocument()
+    expect(screen.getByLabelText('A quién se cubre')).toBeInTheDocument()
+  })
+})
+
 describe('AdminEvents: la libreta de la clase ya es de otro docente', () => {
   const OWNER = { gradeBookId: 'gb-1', teacherName: 'Mariana Machado', subjectName: 'Biología', courseName: '7 EBI' }
 

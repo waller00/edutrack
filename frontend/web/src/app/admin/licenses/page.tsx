@@ -22,7 +22,7 @@ import { ChevronDown, Loader2, Plus, SlidersHorizontal, Trash2 } from 'lucide-re
 import { withSchoolYear } from '@/lib/admin/school-year-query'
 import ScrollRegion from '@/components/common/ScrollRegion'
 import ModuleHeader from '@/components/common/ModuleHeader'
-import LeaveCoveragePanel from '@/components/admin/licenses/LeaveCoveragePanel'
+import CoveragePanel from '@/components/admin/substitutions/CoveragePanel'
 
 type License = {
   id: string
@@ -1169,8 +1169,8 @@ function LicensesPageContent() {
           </div>
         )}
       </main>
-      <LeaveCoveragePanel
-        leaveId={coverageLeaveId}
+      <CoveragePanel
+        source={coverageLeaveId ? { kind: 'leave', leaveId: coverageLeaveId } : null}
         teachers={users.filter((u) => u.role === 'TEACHER').map((u) => ({ id: u.id, name: formatLicenseAdminUserDisplayName(u) }))}
         onClose={() => {
           setCoverageLeaveId(null)

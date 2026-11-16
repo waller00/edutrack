@@ -38,6 +38,7 @@ import {
 } from '@/lib/forms/datetime-uy'
 import SubstitutionModal, { type SubstitutionModalEvent } from '@/components/admin/SubstitutionModal'
 import GradeBookOwnerDialog, { type GradeBookOwner } from '@/components/admin/GradeBookOwnerDialog'
+import CoveragePanel from '@/components/admin/substitutions/CoveragePanel'
 import OccurrenceRollCallBox from '@/components/admin/events/OccurrenceRollCallBox'
 import { useOptionalAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
@@ -726,6 +727,8 @@ function AdminEventsContent() {
   const [selectedRole, setSelectedRole] = useState<RoleOption>('')
   const [portalReady, setPortalReady] = useState(false)
   const [substitutionEvent, setSubstitutionEvent] = useState<SubstitutionModalEvent | null>(null)
+  /** "Suplencia por período": un docente cubre las clases de otro entre dos días, sin licencia. */
+  const [periodCoverageOpen, setPeriodCoverageOpen] = useState(false)
   /** Clase nueva cuya libreta ya es de otro docente: reemplazar o suplencia (`GradeBookOwnerDialog`). */
   const [ownerPrompt, setOwnerPrompt] = useState<{ owner: GradeBookOwner; eventData: Record<string, unknown> } | null>(null)
   const [ownerPromptPending, setOwnerPromptPending] = useState(false)
@@ -1462,6 +1465,16 @@ function AdminEventsContent() {
               <Plus className="h-4 w-4" aria-hidden />
               Nueva actividad
             </button>}
+            {canUpdate && <button
+              type="button"
+              onClick={() => {
+                setMessage('')
+                setPeriodCoverageOpen(true)
+              }}
+              className="btn-secondary text-sm"
+            >
+              Suplencia por período
+            </button>}
             <div className="text-sm text-gray-600">
               {total} {total === 1 ? 'actividad' : 'actividades'}
             </div>
@@ -2030,6 +2043,21 @@ function AdminEventsContent() {
             </div>
           </div>
         ) : null}
+
+        <CoveragePanel
+          source={periodCoverageOpen ? { kind: 'period' } : null}
+          teachers={users.filter((u) => isAssignableUser(u) && u.role === 'TEACHER').map((u) => ({ id: u.id, name: u.name || u.username || u.email }))}
+          onClose={() => {
+            setPeriodCoverageOpen(false)
+            void loadEvents()
+            void loadSubstitutionFlags()
+            if (view === 'calendar') {
+              void loadCalendarEvents()
+              reloadCalendarSubstitutions()
+            }
+          }}
+          onSaved={setMessage}
+        />
 
         {ownerPrompt ? (
           <GradeBookOwnerDialog

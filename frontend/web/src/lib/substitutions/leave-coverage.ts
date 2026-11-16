@@ -1,6 +1,9 @@
 import { formatClockHhMmInUruguayFromIso } from '@/lib/forms/datetime-uy'
 
-/** Quién cubre las clases de un docente durante su licencia (`GET /medical-leaves/:id/coverage`). */
+/**
+ * Quién cubre las clases de un docente en un período: el de su licencia
+ * (`GET /medical-leaves/:id/coverage`) o uno sin licencia (`GET /substitutions/coverage`).
+ */
 export type CoverageOccurrence = {
   ymd: string
   /** La clase ya empezó. */
@@ -19,10 +22,18 @@ export type CoverageSeries = {
   occurrences: CoverageOccurrence[]
 }
 
-export type LeaveCoverage = {
-  leave: { id: string; userId: string; userName: string; from: string; to: string; status: string; reason: string }
-  series: CoverageSeries[]
+export type CoveragePeriod = {
+  /** La licencia que se cubre; `null`, suplencia por período sin licencia. */
+  leaveId: string | null
+  userId: string
+  userName: string
+  from: string
+  to: string
+  reason: string
+  active: boolean
 }
+
+export type Coverage = { period: CoveragePeriod; series: CoverageSeries[] }
 
 /** Un período marcado en el calendario de rango ("del 1 al 8"). */
 export type DateRange = { startDate: string; endDate: string }
@@ -59,23 +70,23 @@ export function datesInRange(series: Pick<CoverageSeries, 'occurrences'>, range:
     .map((o) => o.ymd)
 }
 
-/** El período por defecto: lo que queda de la licencia (desde hoy), o toda si ya terminó o no empezó. */
-export function defaultRange(coverage: Pick<LeaveCoverage, 'leave'>, today: string): DateRange {
-  const { from, to } = coverage.leave
+/** El período por defecto: lo que queda (desde hoy), o todo si ya terminó o no empezó. */
+export function defaultRange(coverage: Pick<Coverage, 'period'>, today: string): DateRange {
+  const { from, to } = coverage.period
   const start = today > from && today <= to ? today : from
   return { startDate: start, endDate: to }
 }
 
-/** Atajos del calendario: toda la licencia y, si está en curso, desde hoy. */
-export function rangePresets(coverage: Pick<LeaveCoverage, 'leave'>, today: string): Array<DateRange & { label: string }> {
-  const { from, to } = coverage.leave
-  const presets = [{ label: 'Toda la licencia', startDate: from, endDate: to }]
+/** Atajos del calendario: todo el período y, si está en curso, desde hoy. */
+export function rangePresets(coverage: Pick<Coverage, 'period'>, today: string): Array<DateRange & { label: string }> {
+  const { from, to, leaveId } = coverage.period
+  const presets = [{ label: leaveId ? 'Toda la licencia' : 'Todo el período', startDate: from, endDate: to }]
   if (today > from && today <= to) presets.push({ label: 'Desde hoy', startDate: today, endDate: to })
   return presets
 }
 
-/** Por defecto, en cada clase, lo que falta cubrir de lo que queda de la licencia. */
-export function defaultChoices(coverage: LeaveCoverage, today: string): Record<string, SeriesChoice> {
+/** Por defecto, en cada clase, lo que falta cubrir de lo que queda del período. */
+export function defaultChoices(coverage: Coverage, today: string): Record<string, SeriesChoice> {
   const range = defaultRange(coverage, today)
   return Object.fromEntries(coverage.series.map((series) => [series.eventId, { substituteUserId: '', range, dates: datesInRange(series, range) }]))
 }
@@ -92,7 +103,7 @@ export function selectedCount(choices: Record<string, SeriesChoice>): number {
   return buildAssignments(choices).reduce((sum, a) => sum + a.dates.length, 0)
 }
 
-/** Cuántas clases de la licencia quedan sin cubrir. */
-export function uncoveredCount(coverage: LeaveCoverage): number {
+/** Cuántas clases del período quedan sin cubrir. */
+export function uncoveredCount(coverage: Coverage): number {
   return coverage.series.reduce((sum, s) => sum + s.occurrences.filter((o) => !o.substitution).length, 0)
 }
