@@ -55,9 +55,6 @@ type Notice = { text: string; tone: 'success' | 'error' }
 const ICON_ACTION_BTN =
   'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border shadow-sm transition-colors focus:outline-none focus:ring-2'
 
-// Estado visual del listado; la vinculación real se consulta al abrir el panel del lector.
-const BIOMETRIC_LINKED_CLASS = `${ICON_ACTION_BTN} border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 focus:ring-emerald-400`
-
 type OrgRoleRow = { code: string; label: string; active: boolean }
 
 const defaultFilters = (approved: TriState = ''): AdminUsersListFilters => ({
@@ -370,9 +367,6 @@ function AdminUsersPageContent() {
     if (!u.isApproved) {
       return (
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-          <span role="img" aria-label="Huella vinculada" title="Huella vinculada" className={BIOMETRIC_LINKED_CLASS}>
-            <Fingerprint className="h-5 w-5 shrink-0" strokeWidth={2.25} aria-hidden />
-          </span>
           {u.emailVerifiedAt && (
             canUpdate && <button type="button" onClick={() => void toggleApproval(u)} className="min-h-10 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-400">
               Aprobar
@@ -388,6 +382,10 @@ function AdminUsersPageContent() {
       )
     }
 
+    const biometricLabel = u.biometricLinked ? 'Huella vinculada' : 'Vincular huella'
+    const biometricButtonClass = u.biometricLinked
+      ? `${ICON_ACTION_BTN} border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 focus:ring-emerald-400`
+      : `${ICON_ACTION_BTN} border-amber-300 bg-amber-50 text-amber-700 hover:border-amber-400 hover:bg-amber-100 focus:ring-amber-300`
     const locked = isAccountLocked(u.lockUntil)
     const actions = [
       { granted: canUpdate, label: 'Volver a pendiente', icon: CheckCircle2, onSelect: () => void toggleApproval(u) },
@@ -402,11 +400,9 @@ function AdminUsersPageContent() {
         {canUpdate && <button type="button" onClick={() => openEdit(u)} aria-label="Editar usuario" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-400">
           <Pencil className="h-4 w-4" aria-hidden />Editar
         </button>}
-        {canUpdate ? <button type="button" onClick={() => setBiometricUser(u)} className={BIOMETRIC_LINKED_CLASS} aria-label="Huella vinculada" title="Huella vinculada">
+        {canUpdate && <button type="button" onClick={() => setBiometricUser(u)} className={biometricButtonClass} aria-label={biometricLabel} title={biometricLabel}>
           <Fingerprint className="h-5 w-5 shrink-0" strokeWidth={2.25} aria-hidden />
-        </button> : <span role="img" aria-label="Huella vinculada" title="Huella vinculada" className={BIOMETRIC_LINKED_CLASS}>
-          <Fingerprint className="h-5 w-5 shrink-0" strokeWidth={2.25} aria-hidden />
-        </span>}
+        </button>}
         {actions.length > 0 && <UserActionsMenu name={displayUserName(u)} actions={actions} />}
       </div>
     )

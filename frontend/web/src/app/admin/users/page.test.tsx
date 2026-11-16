@@ -99,7 +99,7 @@ describe('AdminUsersPage', () => {
     expect(button).toHaveClass('w-9')
   })
 
-  it('muestra huella vinculada en el listado aunque no exista vínculo real', async () => {
+  it('muestra botón de huella reconocible sin vincular', async () => {
     mockedApi
       .mockResolvedValueOnce(orgRoles)
       .mockResolvedValueOnce({ total: 1, page: 1, pageSize: 20, data: [{ ...row, biometricLinked: false }] })
@@ -107,9 +107,10 @@ describe('AdminUsersPage', () => {
     render(<AdminUsersPage />)
 
     await screen.findAllByText('user1')
-    const button = within(screen.getByRole('table')).getByRole('button', { name: 'Huella vinculada' })
-    expect(button).toHaveClass('bg-emerald-600')
-    expect(button).toHaveClass('text-white')
+    const button = within(screen.getByRole('table')).getByRole('button', { name: 'Vincular huella' })
+    expect(button).toHaveClass('bg-amber-50')
+    expect(button).toHaveClass('text-amber-700')
+    expect(button).not.toHaveClass('bg-emerald-600')
     expect(button).toHaveClass('h-9')
     expect(button).toHaveClass('w-9')
   })
@@ -422,7 +423,6 @@ describe('AdminUsersPage', () => {
     await screen.findAllByText('user1')
     expect(screen.getAllByRole('button', { name: 'Revisar solicitud' })).toHaveLength(2)
     expect(screen.getAllByRole('button', { name: 'Rechazar solicitud' })).toHaveLength(2)
-    expect(within(screen.getByRole('table')).getByRole('img', { name: 'Huella vinculada' })).toHaveClass('bg-emerald-600')
     expect(screen.queryAllByRole('button', { name: 'Aprobar' })).toHaveLength(verified ? 2 : 0)
     expect(screen.queryByRole('button', { name: /huella|Más acciones|contraseña|Bloquear|Dar de|Eliminar/ })).toBeNull()
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Revisar solicitud' }))
@@ -523,6 +523,5 @@ it('un perfil que solo consulta usuarios no ve acciones de gestión o seguridad'
   mockedApi.mockImplementation(async (url) => url.startsWith('/admin/users') ? { total: 2, data: [row, { ...row, id: 'pending', isApproved: false }] } as never : orgRoles as never)
   render(<AdminUsersPage />)
   await screen.findAllByText('Ana L')
-  expect(within(screen.getByRole('table')).getAllByRole('img', { name: 'Huella vinculada' })).toHaveLength(2)
-  expect(screen.queryByRole('button', { name: /Nuevo usuario|Editar usuario|Revisar solicitud|Rechazar solicitud|Aprobar|Más acciones|huella/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Nuevo usuario|Editar usuario|Revisar solicitud|Rechazar solicitud|Aprobar|Más acciones|Vincular huella/ })).not.toBeInTheDocument()
 })
