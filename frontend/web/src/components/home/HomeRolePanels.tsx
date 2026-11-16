@@ -692,7 +692,12 @@ export function HomeAdminTimeline() {
   }, [load])
 
   const visibleRawItems = data
-    ? data.items.filter((item) => item.type !== 'FREE_BRIDGE' || isBridgeVisible(filters, showFreeBlocks))
+    ? data.items.filter(
+        (item) =>
+          // Las marcas sin persona (un PIN sin vincular, la captura al vincular una huella) no van en el
+          // Inicio: ensuciaban la línea del día. Siguen guardadas como fichadas y en el log del reloj.
+          item.type !== 'UNIDENTIFIED_PUNCH' && (item.type !== 'FREE_BRIDGE' || isBridgeVisible(filters, showFreeBlocks)),
+      )
     : []
   // Orden operativo: lo más reciente del día primero (a administración le importa lo último que pasó).
   const compactItems = compactTimelineItems(visibleRawItems).sort((a, b) => timelineMinutes(b) - timelineMinutes(a))
@@ -722,7 +727,6 @@ export function HomeAdminTimeline() {
     { label: 'Ausencias previstas', value: expectedAbsencesCount },
     { label: 'Clases suspendidas', value: data.summary.suspendedClasses },
     { label: 'Fuera de horario', value: data.summary.outOfSchedulePunches },
-    { label: 'No identificadas', value: data.summary.unidentifiedPunches },
   ] : []
 
   const action = (
