@@ -13,7 +13,8 @@ vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
 vi.mock('@/contexts/AdminSchoolYearContext', () => ({ useOptionalAdminSchoolYear: () => null }))
 const mockedApi = vi.mocked(api)
 
-const STUDENT = { id: 'st-1', firstName: 'Ana', lastName: 'Díaz', documentId: '5123', courseName: '7 EBI' }
+const STUDENT = { id: 'st-1', firstName: 'Ana', lastName: 'Díaz', documentId: '5123', courseName: '7 EBI', courseOfferingId: 'co-7' }
+const OTHER = { id: 'st-2', firstName: 'Bruno', lastName: 'Pérez', documentId: '6123', courseName: '8 EBI', courseOfferingId: 'co-8' }
 const RANGE = {
   id: 'r-1',
   studentId: 'st-1',
@@ -50,7 +51,7 @@ beforeEach(() => {
   list = listOf([RANGE])
   mockedApi.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path.startsWith('/admin/student-attendance/groups')) return { data: [{ id: 'co-7', name: '7 EBI' }, { id: 'co-8', name: '8 EBI' }] } as never
-    if (path.includes('/justification-ranges/students')) return { data: [STUDENT] } as never
+    if (path.includes('/justification-ranges/students')) return { data: [STUDENT, OTHER] } as never
     if (init?.method === 'POST' && path.endsWith('/revoke')) return {} as never
     if (init?.method === 'POST') return { justifiedCount: 2, range: { id: 'r-2' } } as never
     if (path.startsWith('/admin/student-attendance/justification-ranges?')) return list as never
@@ -154,26 +155,54 @@ describe('<JustificationRangesPanel /> la lista', () => {
 })
 
 describe('<JustificationRangesPanel /> nuevo justificativo', () => {
-  async function openAndPickStudent() {
+  /** Las opciones del buscador de estudiantes (no las del selector de curso). */
+  const studentOptions = (dialog: HTMLElement) => within(within(dialog).getByRole('listbox', { name: 'Estudiante' })).getAllByRole('option')
+
+  async function openDialog() {
     render(<JustificationRangesPanel />)
     fireEvent.click(await screen.findByRole('button', { name: /Nuevo justificativo/ }))
-    const panel = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
-    fireEvent.change(within(panel).getByLabelText('Estudiante'), { target: { value: 'diaz' } })
-    fireEvent.click(await within(panel).findByRole('button', { name: /Díaz, Ana/ }))
-    return panel
+    const dialog = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
+    const input = within(dialog).getByRole('combobox', { name: 'Estudiante' })
+    await waitFor(() => expect(input).not.toBeDisabled())
+    return { dialog, input }
   }
 
-  it('elige al estudiante, marca el período en el calendario y guarda', async () => {
-    const panel = await openAndPickStudent()
-    expect(mockedApi).toHaveBeenCalledWith('/admin/student-attendance/justification-ranges/students?q=diaz')
-    expect(within(panel).getByText('Díaz, Ana · 7 EBI')).toBeInTheDocument()
+  async function openAndPickStudent() {
+    const { dialog, input } = await openDialog()
+    fireEvent.change(input, { target: { value: 'diaz' } })
+    fireEvent.mouseDown(within(dialog).getByRole('option', { name: /DÍAZ, Ana/ }))
+    return dialog
+  }
 
-    fireEvent.click(within(panel).getByRole('button', { name: /^Período del justificativo/ }))
-    fireEvent.change(within(panel).getByLabelText('Fecha inicio'), { target: { value: '05/10/2026' } })
-    fireEvent.change(within(panel).getByLabelText('Fecha fin'), { target: { value: '07/10/2026' } })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Aplicar' }))
-    fireEvent.click(within(panel).getByRole('button', { name: 'Viaje familiar' }))
-    fireEvent.click(within(panel).getByRole('button', { name: 'Cargar justificativo' }))
+  it('al abrir trae a los estudiantes del ciclo y la lista sale al tocar el buscador, con su curso', async () => {
+    const { dialog, input } = await openDialog()
+    expect(mockedApi).toHaveBeenCalledWith('/admin/student-attendance/justification-ranges/students')
+    // El foco ya está en el buscador: la lista se ve sin escribir nada.
+    await waitFor(() => expect(input).toHaveFocus())
+    const options = studentOptions(dialog)
+    expect(options.map((o) => o.textContent)).toEqual(['DÍAZ, Ana7 EBI5123', 'PÉREZ, Bruno8 EBI6123'])
+  })
+
+  it('el curso acota la lista; escribir sin tildes también encuentra', async () => {
+    const { dialog, input } = await openDialog()
+    fireEvent.change(within(dialog).getByLabelText('Curso'), { target: { value: 'co-8' } })
+    fireEvent.focus(input)
+    expect(studentOptions(dialog).map((o) => o.textContent)).toEqual(['PÉREZ, Bruno6123'])
+
+    fireEvent.change(within(dialog).getByLabelText('Curso'), { target: { value: '' } })
+    fireEvent.change(input, { target: { value: 'perez' } })
+    expect(studentOptions(dialog)).toHaveLength(1)
+  })
+
+  it('elige al estudiante, marca el período en el calendario y guarda', async () => {
+    const dialog = await openAndPickStudent()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Período del justificativo/ }))
+    fireEvent.change(within(dialog).getByLabelText('Fecha inicio'), { target: { value: '05/10/2026' } })
+    fireEvent.change(within(dialog).getByLabelText('Fecha fin'), { target: { value: '07/10/2026' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Aplicar' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Viaje familiar' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cargar justificativo' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent('Se justificaron 2 faltas ya marcadas en esos días.')
     const post = mockedApi.mock.calls.find(([, init]) => init?.method === 'POST')
@@ -189,37 +218,29 @@ describe('<JustificationRangesPanel /> nuevo justificativo', () => {
     await waitFor(() => expect(listQueries()).toHaveLength(2))
   })
 
-  it('avisa cuando ningún estudiante coincide', async () => {
-    mockedApi.mockImplementation(async (path: string) => {
-      if (path.includes('/justification-ranges/students')) return { data: [] } as never
-      if (path.startsWith('/admin/student-attendance/justification-ranges?')) return list as never
-      return { data: [] } as never
+  it('sin motivo no deja guardar', async () => {
+    const dialog = await openAndPickStudent()
+    expect(within(dialog).getByRole('button', { name: 'Cargar justificativo' })).toBeDisabled()
+  })
+
+  it('si la lista de estudiantes no carga, lo dice', async () => {
+    const base = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.includes('/justification-ranges/students')) throw new Error('caído')
+      return base(path, init)
     })
     render(<JustificationRangesPanel />)
     fireEvent.click(await screen.findByRole('button', { name: /Nuevo justificativo/ }))
-    const panel = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
-    fireEvent.change(within(panel).getByLabelText('Estudiante'), { target: { value: 'zzz' } })
-    expect(await within(panel).findByText('Ningún estudiante con matrícula activa coincide.')).toBeInTheDocument()
-  })
-
-  it('sin motivo no deja guardar', async () => {
-    const panel = await openAndPickStudent()
-    expect(within(panel).getByRole('button', { name: 'Cargar justificativo' })).toBeDisabled()
-  })
-
-  it('«Cambiar estudiante» vuelve al buscador', async () => {
-    const panel = await openAndPickStudent()
-    fireEvent.click(within(panel).getByRole('button', { name: 'Cambiar estudiante' }))
-    expect(within(panel).getByLabelText('Estudiante')).toBeInTheDocument()
-    expect(within(panel).queryByRole('button', { name: 'Cargar justificativo' })).not.toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('No se pudo cargar la lista de estudiantes')
   })
 
   it('con ?action=nuevo abre la carga directo, y al cerrarla saca el parámetro', async () => {
     nav.query = 'tab=justificaciones&action=nuevo'
     render(<JustificationRangesPanel />)
-    const panel = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
+    const dialog = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
 
-    fireEvent.click(within(panel).getByRole('button', { name: 'Cerrar' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }))
 
     expect(nav.replace).toHaveBeenCalledWith('/admin/student-attendance?tab=justificaciones', { scroll: false })
     expect(screen.queryByRole('dialog', { name: 'Nuevo justificativo' })).not.toBeInTheDocument()

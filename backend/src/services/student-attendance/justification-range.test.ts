@@ -288,6 +288,7 @@ describe('listJustificationRanges', () => {
 
 describe('searchJustifiableStudents', () => {
   const enrollment = (id: string, firstName: string, lastName: string, documentId: string | null) => ({
+    courseOfferingId: 'co-7',
     student: { id, firstName, lastName, documentId },
     courseOffering: { course: { name: '7 EBI' } },
   })
@@ -298,19 +299,19 @@ describe('searchJustifiableStudents', () => {
       enrollment('st-2', 'Bruno', 'Díaz', '41234567'),
     ])
     expect(await searchJustifiableStudents({ q: 'nunez', schoolYearId: 'sy-1' })).toEqual([
-      { id: 'st-1', firstName: 'Ana', lastName: 'Núñez', documentId: '51234567', courseName: '7 EBI' },
+      { id: 'st-1', firstName: 'Ana', lastName: 'Núñez', documentId: '51234567', courseOfferingId: 'co-7', courseName: '7 EBI' },
     ])
     expect((await searchJustifiableStudents({ q: '4.123', schoolYearId: 'sy-1' })).map((s) => s.id)).toEqual(['st-2'])
     expect(prismaMock.studentEnrollment.findMany.mock.calls[0][0].where).toEqual({ enrollmentStatus: 'ACTIVE', schoolYearId: 'sy-1' })
   })
 
-  it('devuelve hasta 20 y sin texto no consulta', async () => {
+  it('con texto devuelve hasta 20; sin texto, a todos con su grupo', async () => {
     prismaMock.studentEnrollment.findMany.mockResolvedValue(
       Array.from({ length: 25 }, (_, i) => enrollment(`st-${i}`, 'Ana', `García ${i}`, null)),
     )
     expect(await searchJustifiableStudents({ q: 'garcia' })).toHaveLength(20)
-    vi.clearAllMocks()
-    expect(await searchJustifiableStudents({ q: '   ' })).toEqual([])
-    expect(prismaMock.studentEnrollment.findMany).not.toHaveBeenCalled()
+    const all = await searchJustifiableStudents({ q: '   ' })
+    expect(all).toHaveLength(25)
+    expect(all[0]).toMatchObject({ courseOfferingId: 'co-7', courseName: '7 EBI' })
   })
 })

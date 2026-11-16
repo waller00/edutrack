@@ -258,25 +258,31 @@ export async function listJustificationRanges(filter: RangeListFilter) {
 /**
  * Estudiantes con matrícula activa, de cualquier nivel, para elegir a quién cargarle un
  * justificativo. Adscripción y dirección no tienen `students.manage`: este buscador es lo único
- * que necesitan ver. Busca sin tildes, como la lista.
+ * que necesitan ver.
+ *
+ * Sin texto trae a todos los del ciclo, con su grupo: la pantalla los muestra al abrir el buscador
+ * y filtra por curso y al escribir. Con texto, los primeros 20 que coinciden (sin tildes).
  */
-export async function searchJustifiableStudents(filter: { q: string; schoolYearId?: string | null }) {
-  if (!foldForSearch(filter.q)) return []
+export async function searchJustifiableStudents(filter: { q?: string; schoolYearId?: string | null }) {
   const rows = await prisma.studentEnrollment.findMany({
     where: {
       enrollmentStatus: 'ACTIVE',
       ...(filter.schoolYearId ? { schoolYearId: filter.schoolYearId } : {}),
     },
     select: {
+      courseOfferingId: true,
       student: { select: { id: true, firstName: true, lastName: true, documentId: true } },
       courseOffering: { select: { course: { select: { name: true } } } },
     },
     orderBy: [{ student: { lastName: 'asc' } }, { student: { firstName: 'asc' } }],
   })
-  return rows
-    .filter((row) => studentMatchesSearch(row.student, filter.q))
-    .slice(0, 20)
-    .map((row) => ({ ...row.student, courseName: row.courseOffering?.course?.name ?? null }))
+  const students = rows.map((row) => ({
+    ...row.student,
+    courseOfferingId: row.courseOfferingId,
+    courseName: row.courseOffering?.course?.name ?? null,
+  }))
+  if (!foldForSearch(filter.q ?? '')) return students
+  return students.filter((student) => studentMatchesSearch(student, filter.q)).slice(0, 20)
 }
 
 /** Rango vigente que cubre `ymd`, por estudiante. Lo usa el pase de lista. */

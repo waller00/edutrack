@@ -8,6 +8,8 @@ export type ComboboxStudent = {
   firstName: string
   lastName: string
   documentId?: string | null
+  /** Un dato más para distinguirlo en la lista (el curso), en gris. */
+  hint?: string | null
 }
 
 /** Sin tildes ni mayúsculas: "Pérez" se encuentra escribiendo "perez". */
@@ -239,6 +241,7 @@ export default function StudentCombobox({
                       <>
                         {numbered && <span className="mr-1 tabular-nums text-slate-400">{option.number}.</span>}
                         {studentOptionLabel(option.student)}
+                        {option.student.hint && <span className="ml-2 text-xs text-slate-500">{option.student.hint}</span>}
                         {option.student.documentId && (
                           <span className="ml-2 font-mono text-xs text-slate-400">{option.student.documentId}</span>
                         )}

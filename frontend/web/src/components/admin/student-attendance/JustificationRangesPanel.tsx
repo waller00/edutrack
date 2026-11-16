@@ -1,7 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { FileCheck2, Loader2, Plus, Search, X } from 'lucide-react'
 import { api } from '@/lib/api/client'
@@ -23,7 +24,7 @@ import {
 import { PendingButtonContent } from '@/components/common/PendingButtonContent'
 import DateRangePicker from '@/components/forms/DateRangePicker'
 import ScrollRegion from '@/components/common/ScrollRegion'
-import SidePanel from '@/components/common/SidePanel'
+import StudentCombobox from '@/components/forms/StudentCombobox'
 
 export type RangeStudent = {
   id: string
@@ -58,94 +59,6 @@ const NEW_RANGE_TITLE_ID = 'new-justification-title'
 
 function fullName(s: RangeStudent): string {
   return `${s.lastName}, ${s.firstName}`
-}
-
-/** Buscador de estudiantes con matrícula activa, de cualquier nivel (sin tildes: "perez" encuentra a Pérez). */
-function StudentPicker({ onPick, inputRef }: { onPick: (student: RangeStudent) => void; inputRef?: RefObject<HTMLInputElement> }) {
-  const id = useId()
-  const year = useOptionalAdminSchoolYear()?.schoolYearScopedQuery ?? ''
-  const [q, setQ] = useState('')
-  const [results, setResults] = useState<RangeStudent[]>([])
-  /** Lo último que se buscó: "ninguno coincide" sólo después de buscarlo, no mientras se escribe. */
-  const [searched, setSearched] = useState('')
-  const [searching, setSearching] = useState(false)
-  const [searchError, setSearchError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const term = q.trim()
-    if (term.length < 2) {
-      setResults([])
-      setSearching(false)
-      setSearchError(null)
-      return
-    }
-    let cancelled = false
-    const timer = setTimeout(() => {
-      setSearching(true)
-      setSearchError(null)
-      api<{ data: RangeStudent[] }>(withSchoolYear(`/admin/student-attendance/justification-ranges/students?q=${encodeURIComponent(term)}`, year))
-        .then((res) => {
-          if (cancelled) return
-          setResults(res.data)
-          setSearched(term)
-        })
-        .catch(() => {
-          if (!cancelled) { setResults([]); setSearchError('No se pudo buscar estudiantes. Volvé a intentar.') }
-        })
-        .finally(() => {
-          if (!cancelled) setSearching(false)
-        })
-    }, 250)
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [q, year])
-
-  return (
-    <div className="space-y-2">
-      <label htmlFor={`${id}-q`} className="block text-sm font-medium text-slate-700">Estudiante</label>
-      <span className="relative block">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" aria-hidden />
-        <input
-          ref={inputRef}
-          id={`${id}-q`}
-          className="input-field w-full pl-8 text-sm"
-          value={q}
-          maxLength={80}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Apellido, nombre o documento"
-        />
-      </span>
-      {searching && <p className="text-xs text-gray-500">Buscando…</p>}
-      {searchError && <p role="alert" className="text-sm text-red-700">{searchError}</p>}
-      {!searching && !searchError && searched === q.trim() && searched.length >= 2 && results.length === 0 && (
-        <p className="text-xs text-gray-500">Ningún estudiante con matrícula activa coincide.</p>
-      )}
-      {results.length > 0 && (
-        <ul className="max-h-72 divide-y divide-gray-100 overflow-y-auto rounded border border-gray-200 bg-white">
-          {results.map((student) => (
-            <li key={student.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  onPick(student)
-                  setQ('')
-                  setResults([])
-                }}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-emerald-50"
-              >
-                <span className="font-medium text-gray-900">{fullName(student)}</span>
-                <span className="text-xs text-gray-500">
-                  {[student.courseName, student.documentId].filter(Boolean).join(' · ')}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
 }
 
 /** Alta de un justificativo para el estudiante elegido: el período se marca en el calendario. */
@@ -417,42 +330,117 @@ function RangeResults({
   )
 }
 
-/** "Nuevo justificativo": elegir al estudiante y cargar el período, como una licencia del personal. */
-function NewRangePanel({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: (message: string) => void }) {
-  const [student, setStudent] = useState<RangeStudent | null>(null)
-  const searchRef = useRef<HTMLInputElement>(null)
+type PickableStudent = RangeStudent & { courseOfferingId: string | null }
+
+/**
+ * "Nuevo justificativo": un cartel al medio con el curso y el buscador de estudiantes. La lista sale
+ * apenas se toca el buscador y se acota por curso o escribiendo (sin tildes); elegido el estudiante,
+ * abajo el período, el motivo y las notas.
+ */
+function NewRangeDialog({ open, groups, onClose, onSaved }: { open: boolean; groups: Group[]; onClose: () => void; onSaved: (message: string) => void }) {
+  const id = useId()
+  const year = useOptionalAdminSchoolYear()?.schoolYearScopedQuery ?? ''
+  const panelRef = useRef<HTMLDivElement>(null)
+  const [students, setStudents] = useState<PickableStudent[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [courseId, setCourseId] = useState('')
+  const [studentId, setStudentId] = useState<string | null>(null)
+
   useEffect(() => {
-    if (!open) setStudent(null)
-  }, [open])
-  return (
-    <SidePanel open={open} onClose={onClose} labelledBy={NEW_RANGE_TITLE_ID} initialFocusRef={searchRef} widthClass="max-w-lg">
-      <div className="flex min-h-0 flex-1 flex-col text-sm">
-        <header className="flex shrink-0 items-start justify-between gap-2 border-b border-gray-100 px-4 py-3">
+    if (!open) {
+      setStudentId(null)
+      setCourseId('')
+      return
+    }
+    let alive = true
+    setLoadError(null)
+    api<{ data: PickableStudent[] }>(withSchoolYear('/admin/student-attendance/justification-ranges/students', year))
+      .then((res) => {
+        if (alive) setStudents(res.data)
+      })
+      .catch(() => {
+        if (!alive) return
+        setStudents([])
+        setLoadError('No se pudo cargar la lista de estudiantes. Volvé a intentar.')
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, year])
+
+  // Con la lista cargada, el foco va al buscador: al tocarlo ya muestra a los estudiantes.
+  const ready = open && students !== null
+  useEffect(() => {
+    if (ready) panelRef.current?.querySelector<HTMLInputElement>('input[role="combobox"]')?.focus()
+  }, [ready])
+
+  useEffect(() => {
+    if (!open) return
+    // El Escape que cierra el calendario o la lista del buscador no cierra además el cartel.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, onClose])
+
+  if (!open) return null
+  const inCourse = (students ?? []).filter((student) => !courseId || student.courseOfferingId === courseId)
+  const options = inCourse.map((student) => ({
+    studentId: student.id,
+    firstName: student.firstName,
+    lastName: student.lastName,
+    documentId: student.documentId,
+    hint: courseId ? null : student.courseName,
+  }))
+  const student = inCourse.find((row) => row.id === studentId) ?? null
+
+  return createPortal(
+    <div role="presentation" className="responsive-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={NEW_RANGE_TITLE_ID} className="responsive-modal-panel max-w-xl space-y-4 text-sm">
+        <div className="flex items-start justify-between gap-2">
           <h2 id={NEW_RANGE_TITLE_ID} className="text-lg font-semibold text-gray-900">Nuevo justificativo</h2>
           <button type="button" onClick={onClose} aria-label="Cerrar" className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
             <X className="h-5 w-5" aria-hidden />
           </button>
-        </header>
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
-          {student ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-emerald-50 px-3 py-2">
-                <span className="font-medium text-emerald-900">
-                  {fullName(student)}
-                  {student.courseName ? ` · ${student.courseName}` : ''}
-                </span>
-                <button type="button" className="text-xs font-semibold text-emerald-800 hover:underline" onClick={() => setStudent(null)}>
-                  Cambiar estudiante
-                </button>
-              </div>
-              <RangeForm student={student} onCancel={onClose} onSaved={onSaved} />
-            </>
-          ) : (
-            <StudentPicker onPick={setStudent} inputRef={searchRef} />
-          )}
         </div>
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
+          <div>
+            <label htmlFor={`${id}-course`} className="mb-1 block text-xs text-gray-600">Curso</label>
+            <select
+              id={`${id}-course`}
+              value={courseId}
+              onChange={(event) => {
+                setCourseId(event.target.value)
+                setStudentId(null)
+              }}
+              className="select-field"
+            >
+              <option value="">Todos los cursos</option>
+              {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+            </select>
+          </div>
+          <StudentCombobox
+            students={options}
+            value={studentId}
+            onChange={setStudentId}
+            label="Estudiante"
+            disabled={students === null}
+            placeholder={students === null ? 'Cargando estudiantes…' : 'Buscá por nombre, apellido o cédula'}
+          />
+        </div>
+        {loadError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError}</p>}
+        {student ? (
+          <RangeForm key={student.id} student={student} onCancel={onClose} onSaved={onSaved} />
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-gray-500">Elegí el curso o escribí el nombre para encontrar al estudiante.</p>
+            <button type="button" className="btn-secondary text-sm" onClick={onClose}>Cancelar</button>
+          </div>
+        )}
       </div>
-    </SidePanel>
+    </div>,
+    document.body,
   )
 }
 
@@ -618,8 +606,9 @@ export default function JustificationRangesPanel() {
 
       <RangeResults list={list} loading={loading} error={error} filtered={filtered} fichaHref={fichaHref} onRevoke={(id) => void revoke(id)} onPage={setPage} />
 
-      <NewRangePanel
+      <NewRangeDialog
         open={creating}
+        groups={groups}
         onClose={closeNew}
         onSaved={(text) => {
           setMessage(text)

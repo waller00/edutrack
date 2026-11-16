@@ -280,7 +280,6 @@ r.get('/groups', async (req: any, res) => {
 r.get('/justification-ranges/students', requirePermission('student-attendance.justify', 'all'), async (req: any, res) => {
   try {
     const q = String(req.query.q ?? '').trim()
-    if (q.length < 2) return res.json({ data: [] })
     const schoolYearId = await resolveSchoolYearIdForList(prisma, {
       role: req.user?.role,
       // Montado con alcance `all`: quien llega ve todo el centro y elige el ciclo.

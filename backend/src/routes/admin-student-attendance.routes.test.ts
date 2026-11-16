@@ -442,12 +442,14 @@ describe("admin student-attendance routes", () => {
       expect(where).toEqual({ enrollmentStatus: "ACTIVE", schoolYearId: "sy-1" });
     });
 
-    it("con menos de dos letras no busca", async () => {
+    it("sin texto trae a todos los del ciclo con su grupo, para el buscador de la pantalla", async () => {
+      prismaMock.studentEnrollment.findMany.mockResolvedValue([
+        { courseOfferingId: "co-7", student: { id: STUDENT, firstName: "Ana", lastName: "Díaz", documentId: "1" }, courseOffering: { course: { name: "7 EBI" } } },
+      ]);
       const res = await request(app())
-        .get("/admin/student-attendance/justification-ranges/students?q=a")
+        .get("/admin/student-attendance/justification-ranges/students")
         .set("Authorization", `Bearer ${tok()}`);
-      expect(res.body.data).toEqual([]);
-      expect(prismaMock.studentEnrollment.findMany).not.toHaveBeenCalled();
+      expect(res.body.data).toEqual([{ id: STUDENT, firstName: "Ana", lastName: "Díaz", documentId: "1", courseOfferingId: "co-7", courseName: "7 EBI" }]);
     });
 
     it("revoca un rango", async () => {
