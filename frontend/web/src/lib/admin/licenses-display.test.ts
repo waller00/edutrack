@@ -5,6 +5,7 @@ import {
   getLicenseStatusBadgeClass,
   getLicenseStatusLabel,
   getLicenseTypeLabel,
+  licenseEnded,
 } from '@/lib/admin/licenses-display'
 
 describe('admin-licenses-display', () => {
@@ -36,5 +37,13 @@ describe('admin-licenses-display', () => {
     expect(getLicenseStatusLabel('ACTIVE')).toBe('Activa')
     expect(getLicenseStatusBadgeClass('INACTIVE')).toContain('slate')
     expect(getLicenseStatusBadgeClass('UNKNOWN')).toContain('gray')
+  })
+})
+
+describe('licenseEnded', () => {
+  it('terminó si su último día es anterior a hoy; el mismo día todavía no', () => {
+    expect(licenseEnded({ endDate: '2026-11-15T12:00:00.000Z' }, '2026-11-16')).toBe(true)
+    expect(licenseEnded({ endDate: '2026-11-16T12:00:00.000Z' }, '2026-11-16')).toBe(false)
+    expect(licenseEnded({ endDate: '2026-11-30' }, '2026-11-16')).toBe(false)
   })
 })

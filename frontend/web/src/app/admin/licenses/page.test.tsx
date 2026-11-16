@@ -428,7 +428,14 @@ describe('LicensesPage: suplencias de la licencia', () => {
     mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
       const u = String(url)
       if (u.includes('medical-leaves/all')) {
-        return { data: [{ ...activeLicense, coverage: { classes: 3, substitutes: ['Silvana Ottonello'] } }, { ...activeLicense, id: 'lic2', coverage: { classes: 0, substitutes: [] } }] }
+        return {
+          data: [
+            // En curso: todavía tiene clases por cubrir.
+            { ...activeLicense, endDate: '2099-01-03', coverage: { classes: 3, substitutes: ['Silvana Ottonello'] } },
+            // Terminada (2025): sólo queda el historial.
+            { ...activeLicense, id: 'lic2', user: { ...activeLicense.user, name: 'Beto Pasado' }, coverage: { classes: 0, substitutes: [] } },
+          ],
+        }
       }
       if (u.includes('admin/users')) return { data: [{ id: 'u1', email: 'a@b.com', firstName: 'Ana', lastName: 'G', role: 'TEACHER' }, { id: 'u2', email: 's@b.com', firstName: 'Silvana', lastName: 'O', role: 'TEACHER' }] }
       if (u.endsWith('/coverage')) return COVERAGE
@@ -452,6 +459,16 @@ describe('LicensesPage: suplencias de la licencia', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Suplencias' })[0]!)
     expect(await screen.findByRole('dialog', { name: 'Suplencias de la licencia' })).toBeInTheDocument()
     expect(mockedApi).toHaveBeenCalledWith('/medical-leaves/lic1/coverage')
+  })
+
+  it('una licencia que ya terminó no ofrece suplencias: no queda clase por cubrir', async () => {
+    vi.mocked(useOptionalAuth).mockReturnValue(COVERER)
+    render(<LicensesPage />)
+    await screen.findAllByText('Suplencias: 3 clases · Silvana Ottonello')
+    const pastRow = screen.getAllByRole('row').find((row) => row.textContent?.includes('Beto Pasado'))!
+    expect(within(pastRow).queryByRole('button', { name: 'Suplencias' })).toBeNull()
+    expect(within(pastRow).getByText('Sin suplencias')).toBeInTheDocument()
+    expect(within(pastRow).getByRole('button', { name: 'Editar' })).toBeInTheDocument()
   })
 
   it('al crear la licencia de un docente pregunta enseguida quién cubre sus clases', async () => {

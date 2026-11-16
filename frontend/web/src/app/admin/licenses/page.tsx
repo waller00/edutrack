@@ -11,11 +11,12 @@ import {
   getLicenseStatusBadgeClass,
   getLicenseStatusLabel,
   getLicenseTypeLabel,
+  licenseEnded,
   licenseOutsideRange,
 } from '@/lib/admin/licenses-display'
 import { formatValidationErrorFromApi } from '@/lib/api/validation-message'
 import { getAdminFlashMessageClass } from '@/lib/admin/ui-helpers'
-import { formatDateInUruguay } from '@/lib/forms/datetime-uy'
+import { formatDateInUruguay, getTodayYmdInUruguay } from '@/lib/forms/datetime-uy'
 import DateField from '@/components/forms/DateField'
 import DateRangePicker from '@/components/forms/DateRangePicker'
 import { ChevronDown, Loader2, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
@@ -498,8 +499,9 @@ function LicensesPageContent() {
     return license.user.role === 'TEACHER' ? 'Sin suplencias' : ''
   }
 
+  /** Sólo mientras le quedan días: de una licencia terminada no hay clase que cubrir (queda el historial). */
   function canOpenCoverage(license: License): boolean {
-    return canCover && license.status === 'ACTIVE' && license.user.role === 'TEACHER'
+    return canCover && license.status === 'ACTIVE' && license.user.role === 'TEACHER' && !licenseEnded(license, getTodayYmdInUruguay())
   }
 
   function renderLicenseCard(license: License) {

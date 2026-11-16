@@ -70,3 +70,8 @@ export function licenseOutsideRange(
 ): boolean {
   return license.endDate.slice(0, 10) < range.from || license.startDate.slice(0, 10) > range.to
 }
+
+/** ¿Ya terminó? El último día de la licencia (día civil) es anterior a hoy. */
+export function licenseEnded(license: { endDate: string }, todayYmd: string): boolean {
+  return license.endDate.slice(0, 10) < todayYmd
+}
