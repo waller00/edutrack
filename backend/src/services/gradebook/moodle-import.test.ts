@@ -46,20 +46,31 @@ const TARGET = { minHundredths: 100, maxHundredths: 1200 }
 beforeEach(() => vi.clearAllMocks())
 
 describe('rescaleToTarget', () => {
-  it('proyecta linealmente de 0-100 a 1-12', () => {
+  it('es proporcional al máximo: 0-100 a 1-12', () => {
     // Copiar el crudo daría "80" en una escala que llega a 12.
-    expect(rescaleToTarget(0, { min: 0, max: 100 }, TARGET)).toBe(100)
     expect(rescaleToTarget(100, { min: 0, max: 100 }, TARGET)).toBe(1200)
-    expect(rescaleToTarget(50, { min: 0, max: 100 }, TARGET)).toBe(650)
+    expect(rescaleToTarget(50, { min: 0, max: 100 }, TARGET)).toBe(600)
+    expect(rescaleToTarget(80, { min: 0, max: 100 }, TARGET)).toBe(960)
+  })
+
+  it('con las dos escalas sobre 10, la nota queda igual; 0 sube al mínimo', () => {
+    const EBI = { minHundredths: 100, maxHundredths: 1000 }
+    expect(rescaleToTarget(7, { min: 0, max: 10 }, EBI)).toBe(700)
+    expect(rescaleToTarget(4, { min: 0, max: 10 }, EBI)).toBe(400)
+    expect(rescaleToTarget(10, { min: 0, max: 10 }, EBI)).toBe(1000)
+    expect(rescaleToTarget(1, { min: 0, max: 10 }, EBI)).toBe(100)
+    expect(rescaleToTarget(0, { min: 0, max: 10 }, EBI)).toBe(100)
   })
 
   it('acota fuera de rango en vez de extrapolar', () => {
     expect(rescaleToTarget(150, { min: 0, max: 100 }, TARGET)).toBe(1200)
     expect(rescaleToTarget(-10, { min: 0, max: 100 }, TARGET)).toBe(100)
+    expect(rescaleToTarget(0, { min: 0, max: 100 }, TARGET)).toBe(100)
   })
 
   it('un ítem con rango degenerado cae al mínimo, sin dividir por cero', () => {
     expect(rescaleToTarget(5, { min: 5, max: 5 }, TARGET)).toBe(100)
+    expect(rescaleToTarget(5, { min: 0, max: 0 }, TARGET)).toBe(100)
   })
 
   it('cuando las escalas coinciden el valor se conserva', () => {
@@ -352,7 +363,7 @@ describe('buildImportPreview', () => {
 
     // Ordenado por apellido.
     expect(item.rows).toEqual([
-      { studentId: 's2', studentName: 'Acosta, Bruno', moodleRaw: 50, valueHundredths: 650, currentValueHundredths: null, status: 'NEW' },
+      { studentId: 's2', studentName: 'Acosta, Bruno', moodleRaw: 50, valueHundredths: 600, currentValueHundredths: null, status: 'NEW' },
       { studentId: 's1', studentName: 'Suárez, Ana', moodleRaw: 100, valueHundredths: 1200, currentValueHundredths: 900, status: 'EDITED_IN_EDUTRACK' },
     ])
     expect(item.summary).toEqual({ new: 1, update: 0, unchanged: 0, editedInEduTrack: 1 })

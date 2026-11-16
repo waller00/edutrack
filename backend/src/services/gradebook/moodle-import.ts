@@ -65,20 +65,21 @@ export type ImportPreview = {
  * Convierte una nota de la escala de Moodle a la de la evaluación.
  *
  * Moodle suele puntuar sobre 100 y la libreta sobre 12 o 10, así que copiar el crudo daría un 80
- * en una escala de 1 a 12. La conversión es **lineal y proporcional**, y el docente la ve en la
- * previsualización antes de confirmar: es una sugerencia, no una decisión del sistema.
+ * en una escala de 1 a 12. La conversión es **proporcional al máximo**: `nota / máximo × máximo de
+ * la escala`. Con las dos escalas sobre 10, un 7 sigue siendo 7; 50 sobre 100 es 6 sobre 12. Lo
+ * que queda por debajo del mínimo de la escala (un 0 en Moodle) sube a ese mínimo, y nada pasa del
+ * máximo. Antes se estiraba también el mínimo (0–10 → 1–10) y un 7 quedaba 7,3. El docente ve el
+ * resultado en la previsualización antes de confirmar.
  */
 export function rescaleToTarget(
   raw: number,
   source: { min: number; max: number },
   target: { minHundredths: number; maxHundredths: number },
 ): number {
-  const span = source.max - source.min
-  // Un ítem sin rango (min = max) no se puede proyectar: se lleva al mínimo del destino.
-  if (span <= 0) return target.minHundredths
-  const ratio = (raw - source.min) / span
-  const clamped = Math.min(Math.max(ratio, 0), 1)
-  return Math.round(target.minHundredths + clamped * (target.maxHundredths - target.minHundredths))
+  // Un ítem sin máximo no se puede proyectar: se lleva al mínimo del destino.
+  if (source.max <= 0 || source.max <= source.min) return target.minHundredths
+  const projected = Math.round((raw / source.max) * target.maxHundredths)
+  return Math.min(Math.max(projected, target.minHundredths), target.maxHundredths)
 }
 
 /** Curso Moodle de la libreta, o `null` si esa asignatura no está sincronizada. */
