@@ -442,6 +442,12 @@ export async function confirmBiometricLinkRequest(params: {
       where: { deviceId, userId, isActive: true },
       data: { isActive: false },
     });
+    // Un PIN que dejó libre otra persona (vínculo inactivo: se le quitó la huella o se dio de baja)
+    // se puede volver a usar. Su fila lo seguía ocupando (único por reloj y PIN) y el alta fallaba
+    // con un error genérico. Las fichadas guardan su propio `userId`: no se pierde historial.
+    await tx.biometricUserMapping.deleteMany({
+      where: { deviceId, deviceUserId, isActive: false, userId: { not: userId } },
+    });
 
     const created = await tx.biometricUserMapping.upsert({
       where: {

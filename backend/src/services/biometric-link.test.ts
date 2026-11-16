@@ -277,6 +277,7 @@ describe("biometric-link service", () => {
       const tx = {
         biometricUserMapping: {
           updateMany: vi.fn().mockResolvedValue({}),
+          deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
           upsert: vi.fn().mockResolvedValue({ id: "m1", deviceUserId: "1007" }),
         },
         biometricLinkRequest: {
@@ -291,6 +292,41 @@ describe("biometric-link service", () => {
     expect(result.ok).toBe(true);
     expect(prismaMock.biometricPunch.delete).toHaveBeenCalledWith({ where: { id: "p1" } });
     expect(prismaMock.biometricPunch.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("un PIN que otra persona dejó libre (vínculo inactivo) se puede volver a vincular", async () => {
+    prismaMock.biometricLinkRequest.findUnique.mockResolvedValue({
+      id: "lr1",
+      userId: "nuevo",
+      deviceId: "dev1",
+      status: "PENDING_CONFIRM",
+      expiresAt: new Date(Date.now() + 60000),
+      candidateDeviceUserId: "4",
+      candidatePunchId: null,
+      device: { id: "dev1", code: "F22", name: "ZKTeco F22" },
+    });
+    // Ningún vínculo ACTIVO de otro con ese PIN: el de Jorge quedó inactivo.
+    prismaMock.biometricUserMapping.findFirst.mockResolvedValue(null);
+    const tx = {
+      biometricUserMapping: {
+        updateMany: vi.fn().mockResolvedValue({}),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+        upsert: vi.fn().mockResolvedValue({ id: "m2", deviceUserId: "4" }),
+      },
+      biometricLinkRequest: { update: vi.fn().mockResolvedValue({}) },
+    };
+    prismaMock.$transaction.mockImplementation(async (fn: (t: unknown) => Promise<unknown>) => fn(tx));
+
+    const result = await confirmBiometricLinkRequest({ userId: "nuevo", linkRequestId: "lr1" });
+
+    expect(result.ok).toBe(true);
+    // La fila vieja se borra antes del alta: si no, el PIN único por reloj hacía fallar todo.
+    expect(tx.biometricUserMapping.deleteMany).toHaveBeenCalledWith({
+      where: { deviceId: "dev1", deviceUserId: "4", isActive: false, userId: { not: "nuevo" } },
+    });
+    expect(tx.biometricUserMapping.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.biometricUserMapping.upsert.mock.invocationCallOrder[0],
+    );
   });
 
   it("rechaza confirmación inválida, expirada, sin candidato o con PIN tomado", async () => {
