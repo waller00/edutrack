@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Plus, UserRound } from 'lucide-react'
+import DateRangePicker from '@/components/forms/DateRangePicker'
 import { useOptionalAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
 import { useOptionalAdminSchoolYear } from '@/contexts/AdminSchoolYearContext'
@@ -37,15 +38,14 @@ export default function StudentAttendanceRecord({ studentId, student, initiallyA
   const [message, setMessage] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [revoking, setRevoking] = useState(false)
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
+  const [period, setPeriod] = useState({ startDate: '', endDate: '' })
   const [onlyAbsences, setOnlyAbsences] = useState(false)
-  const invalidDates = Boolean(from && to && from > to)
+  const onlyAbsencesId = useId()
   const query = new URLSearchParams({ refresh: String(refresh) })
-  if (from) query.set('from', from)
-  if (to) query.set('to', to)
-  const { data, loading, error } = useReport<Record>(invalidDates ? null : withSchoolYear(`/admin/student-attendance/students/${encodeURIComponent(studentId)}?${query}`, year))
-  const ranges = useReport<{ data: JustificationRange[] }>(canJustify ? withSchoolYear(`/admin/student-attendance/justification-ranges?studentId=${encodeURIComponent(studentId)}&refresh=${refresh}`, year) : null)
+  if (period.startDate) query.set('from', period.startDate)
+  if (period.endDate) query.set('to', period.endDate)
+  const { data, loading, error } = useReport<Record>(withSchoolYear(`/admin/student-attendance/students/${encodeURIComponent(studentId)}?${query}`, year))
+  const ranges = useReport<{ data: JustificationRange[] }>(canJustify ? withSchoolYear(`/admin/student-attendance/justification-ranges?studentId=${encodeURIComponent(studentId)}&pageSize=100&refresh=${refresh}`, year) : null)
   const person = data?.student ?? student
   const entries = (data?.entries ?? []).filter((entry) => !onlyAbsences || entry.status === 'ABSENT' || entry.status === 'ABSENT_JUSTIFIED').slice().reverse()
 
@@ -76,11 +76,10 @@ export default function StudentAttendanceRecord({ studentId, student, initiallyA
         {(['historial', ...(canJustify ? ['licencias'] : [])] as Array<'historial' | 'licencias'>).map((value) => <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)} className={`border-b-2 px-3 py-2 text-sm font-medium ${tab === value ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-600'}`}>{value === 'historial' ? 'Historial de asistencia' : 'Licencias y justificativos'}</button>)}
       </div>
       {tab === 'historial' ? <div role="tabpanel" aria-label="Historial de asistencia" className="space-y-4">
-        <div className="flex flex-wrap items-end gap-3"><label className="text-sm text-slate-600">Desde<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="input-field mt-1 block text-sm" /></label><label className="text-sm text-slate-600">Hasta<input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="input-field mt-1 block text-sm" /></label><label className="flex items-center gap-2 py-2 text-sm text-slate-600"><input type="checkbox" checked={onlyAbsences} onChange={(event) => setOnlyAbsences(event.target.checked)} />Sólo faltas</label></div>
-        {invalidDates && <p role="alert" className="text-sm text-red-700">La fecha desde no puede ser posterior a la hasta.</p>}
+        <div className="flex flex-wrap items-end gap-3"><div className="w-full sm:w-72"><DateRangePicker startDate={period.startDate} endDate={period.endDate} onChange={setPeriod} /></div><span className="flex items-center gap-2 py-2 text-sm text-slate-600"><input id={onlyAbsencesId} type="checkbox" checked={onlyAbsences} onChange={(event) => setOnlyAbsences(event.target.checked)} /><label htmlFor={onlyAbsencesId}>Sólo faltas</label></span></div>
         {loading && <p role="status" className="text-sm text-slate-500">Cargando asistencia…</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-        {!loading && !error && data && !invalidDates && <>
+        {!loading && !error && data && <>
           <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">En el período: <strong>{data.overall.absent}</strong> clases con falta sin justificar · <strong>{data.overall.absentJustified}</strong> justificadas · <strong>{data.overall.late}</strong> llegadas tarde{data.byDay && <> · <strong>{data.overall.absenceUnits.toLocaleString('es-UY')}</strong> faltas computadas por día</>}</p>
           {entries.length === 0 ? <p className="py-6 text-center text-sm text-slate-500">{onlyAbsences ? 'No tiene faltas en el período seleccionado.' : 'No hay marcas de asistencia en el período seleccionado.'}</p> : <ScrollRegion label="Historial de asistencia del estudiante" className="overflow-x-auto rounded-lg border border-slate-200"><table className="block w-full text-left text-sm sm:table"><thead className="hidden bg-slate-50 text-xs uppercase text-slate-500 sm:table-header-group"><tr>{['Fecha', 'Clase / asignatura', 'Estado', 'Acción'].map((label) => <th key={label} className="px-3 py-3">{label}</th>)}</tr></thead><tbody className="block divide-y divide-slate-100 sm:table-row-group">{entries.map((entry) => {
             const status = STATUS[entry.status] ?? { label: entry.status, color: 'bg-slate-50 text-slate-600' }

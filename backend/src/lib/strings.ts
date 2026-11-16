@@ -23,3 +23,17 @@ export function compareCodeUnits(a: string, b: string): number {
   if (a > b) return 1;
   return 0;
 }
+
+/**
+ * Minúsculas y sin tildes, para buscar "Gimenez" y encontrar "Giménez" (y "Pena", "Peña").
+ *
+ * La base no compara sin tildes (`contains` con `mode: 'insensitive'` sólo ignora mayúsculas): las
+ * búsquedas por nombre que tienen que encontrar a "Pérez" escribiendo "perez" filtran con esto.
+ */
+export function foldForSearch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replaceAll(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}

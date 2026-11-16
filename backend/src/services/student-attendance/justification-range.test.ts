@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prismaMock, auditMock } = vi.hoisted(() => ({
   prismaMock: {
-    studentEnrollment: { findFirst: vi.fn() },
+    studentEnrollment: { findFirst: vi.fn(), findMany: vi.fn() },
     studentAbsenceJustificationRange: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     studentAttendanceEntry: { findMany: vi.fn(), updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
     studentAttendanceJustification: { create: vi.fn() },
@@ -17,7 +17,11 @@ vi.mock('../audit-log.js', () => auditMock)
 import {
   activeRangesFor,
   createJustificationRange,
+  listJustificationRanges,
+  rangeMatchesSearch,
   revokeJustificationRange,
+  searchJustifiableStudents,
+  studentMatchesSearch,
 } from './justification-range.js'
 
 const EBI_ENROLLMENT = { schoolYearId: 'sy-1', courseOffering: { course: { level: 'EBI' } } }
@@ -166,5 +170,147 @@ describe('activeRangesFor', () => {
   it('sin estudiantes no consulta', async () => {
     expect((await activeRangesFor([], '2026-10-06')).size).toBe(0)
     expect(prismaMock.studentAbsenceJustificationRange.findMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('búsqueda por nombre, cédula o motivo', () => {
+  const ana = { firstName: 'Ana', lastName: 'Pérez Núñez', documentId: '5.123.456-7' }
+
+  it('sin tildes ni mayúsculas, cada palabra en cualquier orden', () => {
+    expect(studentMatchesSearch(ana, 'perez ana')).toBe(true)
+    expect(studentMatchesSearch(ana, 'NUNEZ')).toBe(true)
+    expect(studentMatchesSearch(ana, 'ana gomez')).toBe(false)
+    expect(studentMatchesSearch(ana, '  ')).toBe(true)
+  })
+
+  it('la cédula, con o sin puntos y guion', () => {
+    expect(studentMatchesSearch(ana, '51234567')).toBe(true)
+    expect(studentMatchesSearch(ana, '5.123.456')).toBe(true)
+    expect(studentMatchesSearch(ana, '999')).toBe(false)
+  })
+
+  it('el justificativo también se busca por su motivo', () => {
+    const range = { reason: 'Viaje familiar a Córdoba', student: ana }
+    expect(rangeMatchesSearch(range, 'perez viaje')).toBe(true)
+    expect(rangeMatchesSearch(range, 'cordoba')).toBe(true)
+    expect(rangeMatchesSearch(range, 'duelo')).toBe(false)
+  })
+})
+
+describe('listJustificationRanges', () => {
+  const row = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    studentId: 'st-1',
+    schoolYearId: 'sy-1',
+    fromYmd: '2026-10-05',
+    toYmd: '2026-10-07',
+    reason: 'Licencia médica',
+    notes: null,
+    createdAt: new Date('2026-10-05T12:00:00.000Z'),
+    revokedAt: null,
+    student: {
+      id: 'st-1',
+      firstName: 'Ana',
+      lastName: 'Pérez',
+      documentId: '51234567',
+      enrollments: [
+        { schoolYearId: 'sy-0', courseOffering: { course: { name: '1.º BD' } } },
+        { schoolYearId: 'sy-1', courseOffering: { course: { name: '2.º BD' } } },
+      ],
+    },
+    ...overrides,
+  })
+
+  it('filtra en la consulta el ciclo, el período, el estado y el grupo', async () => {
+    prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([])
+    await listJustificationRanges({
+      schoolYearId: 'sy-1',
+      from: '2026-10-01',
+      to: '2026-10-31',
+      status: 'revoked',
+      courseOfferingId: 'co-1',
+    })
+    const query = prismaMock.studentAbsenceJustificationRange.findMany.mock.calls[0][0]
+    // Entra todo justificativo que cubra algún día del período, aunque empiece antes o termine después.
+    expect(query.where).toEqual({
+      AND: [
+        { schoolYearId: 'sy-1' },
+        { fromYmd: { lte: '2026-10-31' } },
+        { toYmd: { gte: '2026-10-01' } },
+        { revokedAt: { not: null } },
+        { student: { enrollments: { some: { courseOfferingId: 'co-1' } } } },
+      ],
+    })
+    expect(query.orderBy).toEqual([{ fromYmd: 'desc' }, { createdAt: 'desc' }])
+  })
+
+  it('activos son los que no se revocaron; sin filtros no acota nada', async () => {
+    prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([])
+    await listJustificationRanges({ status: 'active' })
+    await listJustificationRanges({})
+    expect(prismaMock.studentAbsenceJustificationRange.findMany.mock.calls[0][0].where).toEqual({ AND: [{ revokedAt: null }] })
+    expect(prismaMock.studentAbsenceJustificationRange.findMany.mock.calls[1][0].where).toEqual({ AND: [] })
+  })
+
+  it('busca sin tildes y muestra el curso del ciclo del justificativo', async () => {
+    prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([
+      row('r-1'),
+      row('r-2', { studentId: 'st-2', student: { id: 'st-2', firstName: 'Bruno', lastName: 'Díaz', documentId: null, enrollments: [] } }),
+    ])
+    const result = await listJustificationRanges({ schoolYearId: 'sy-1', q: 'perez' })
+    expect(result.data).toEqual([
+      expect.objectContaining({
+        id: 'r-1',
+        reason: 'Licencia médica',
+        student: { id: 'st-1', firstName: 'Ana', lastName: 'Pérez', documentId: '51234567', courseName: '2.º BD' },
+      }),
+    ])
+    expect(result.summary).toEqual({ total: 1, active: 1, revoked: 0 })
+  })
+
+  it('pagina lo que coincide y los totales son de todo el filtro', async () => {
+    prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue(
+      Array.from({ length: 5 }, (_, i) => row(`r-${i}`, { revokedAt: i < 2 ? new Date() : null })),
+    )
+    const result = await listJustificationRanges({ page: 2, pageSize: 2 })
+    expect(result.data.map((r) => r.id)).toEqual(['r-2', 'r-3'])
+    expect(result.pagination).toEqual({ page: 2, pageSize: 2, total: 5, totalPages: 3 })
+    expect(result.summary).toEqual({ total: 5, active: 3, revoked: 2 })
+  })
+
+  it('una página que ya no existe devuelve la última', async () => {
+    prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([row('r-1')])
+    const result = await listJustificationRanges({ page: 4, pageSize: 50 })
+    expect(result.pagination).toEqual({ page: 1, pageSize: 50, total: 1, totalPages: 1 })
+    expect(result.data).toHaveLength(1)
+  })
+})
+
+describe('searchJustifiableStudents', () => {
+  const enrollment = (id: string, firstName: string, lastName: string, documentId: string | null) => ({
+    student: { id, firstName, lastName, documentId },
+    courseOffering: { course: { name: '7 EBI' } },
+  })
+
+  it('encuentra a Núñez escribiendo "nunez", y por cédula', async () => {
+    prismaMock.studentEnrollment.findMany.mockResolvedValue([
+      enrollment('st-1', 'Ana', 'Núñez', '51234567'),
+      enrollment('st-2', 'Bruno', 'Díaz', '41234567'),
+    ])
+    expect(await searchJustifiableStudents({ q: 'nunez', schoolYearId: 'sy-1' })).toEqual([
+      { id: 'st-1', firstName: 'Ana', lastName: 'Núñez', documentId: '51234567', courseName: '7 EBI' },
+    ])
+    expect((await searchJustifiableStudents({ q: '4.123', schoolYearId: 'sy-1' })).map((s) => s.id)).toEqual(['st-2'])
+    expect(prismaMock.studentEnrollment.findMany.mock.calls[0][0].where).toEqual({ enrollmentStatus: 'ACTIVE', schoolYearId: 'sy-1' })
+  })
+
+  it('devuelve hasta 20 y sin texto no consulta', async () => {
+    prismaMock.studentEnrollment.findMany.mockResolvedValue(
+      Array.from({ length: 25 }, (_, i) => enrollment(`st-${i}`, 'Ana', `García ${i}`, null)),
+    )
+    expect(await searchJustifiableStudents({ q: 'garcia' })).toHaveLength(20)
+    vi.clearAllMocks()
+    expect(await searchJustifiableStudents({ q: '   ' })).toEqual([])
+    expect(prismaMock.studentEnrollment.findMany).not.toHaveBeenCalled()
   })
 })

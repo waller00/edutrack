@@ -1,6 +1,7 @@
-import { AuditAction } from '@prisma/client'
+import { AuditAction, type Prisma } from '@prisma/client'
 import { prisma } from '../../db/prisma.js'
 import { isYmdDateString } from '../../config/app-timezone.js'
+import { foldForSearch } from '../../lib/strings.js'
 import { recordAuditEventNow } from '../audit-log.js'
 import { justifyEntryTx } from './justify.js'
 import { RollCallError } from './roll-call.js'
@@ -135,47 +136,147 @@ export async function revokeJustificationRange(input: { rangeId: string; actorUs
   return updated
 }
 
-export async function listJustificationRanges(filter: { studentId?: string; schoolYearId?: string | null }) {
-  return prisma.studentAbsenceJustificationRange.findMany({
-    where: {
-      ...(filter.studentId ? { studentId: filter.studentId } : {}),
-      ...(filter.schoolYearId ? { schoolYearId: filter.schoolYearId } : {}),
-    },
-    include: { student: { select: { id: true, firstName: true, lastName: true, documentId: true } } },
-    orderBy: [{ fromYmd: 'desc' }, { createdAt: 'desc' }],
-    take: 200,
+type SearchableStudent = { firstName: string; lastName: string; documentId: string | null }
+
+/**
+ * ¿Están todas las palabras buscadas? Cada una en el texto (sin tildes ni mayúsculas) o, si es
+ * un número, en la cédula sin puntos ni guion: "5.123.456-7" encuentra la cédula 51234567.
+ */
+function matchesEveryWord(text: string, documentId: string | null, q: string | undefined): boolean {
+  const words = foldForSearch(q ?? '').split(/\s+/).filter(Boolean)
+  if (words.length === 0) return true
+  const folded = foldForSearch(text)
+  const digits = (documentId ?? '').replaceAll(/\D/g, '')
+  return words.every((word) => {
+    if (folded.includes(word)) return true
+    const wordDigits = word.replaceAll(/[.-]/g, '')
+    return /^\d+$/.test(wordDigits) && digits.includes(wordDigits)
   })
+}
+
+/** "perez ana" y "ana pérez" encuentran a Ana Pérez; también su cédula. */
+export function studentMatchesSearch(student: SearchableStudent, q: string | undefined): boolean {
+  return matchesEveryWord(`${student.lastName} ${student.firstName}`, student.documentId, q)
+}
+
+/** Lo mismo, y además el motivo: "perez viaje" encuentra los viajes de Pérez. */
+export function rangeMatchesSearch(range: { reason: string; student: SearchableStudent }, q: string | undefined): boolean {
+  return matchesEveryWord(`${range.student.lastName} ${range.student.firstName} ${range.reason}`, range.student.documentId, q)
+}
+
+export type RangeStatusFilter = 'active' | 'revoked'
+
+export type RangeListFilter = {
+  studentId?: string
+  schoolYearId?: string | null
+  /** Nombre, apellido, cédula o motivo; sin tildes. */
+  q?: string
+  /** El período consultado: entra todo justificativo que cubra algún día de ese rango. */
+  from?: string
+  to?: string
+  /** Activos (se siguen aplicando al pasar lista) o revocados. */
+  status?: RangeStatusFilter
+  /** El grupo del estudiante en el ciclo del justificativo. */
+  courseOfferingId?: string
+  page?: number
+  pageSize?: number
+}
+
+const RANGE_LIST_SELECT = {
+  id: true,
+  studentId: true,
+  schoolYearId: true,
+  fromYmd: true,
+  toYmd: true,
+  reason: true,
+  notes: true,
+  createdAt: true,
+  revokedAt: true,
+  student: {
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      documentId: true,
+      enrollments: { select: { schoolYearId: true, courseOffering: { select: { course: { select: { name: true } } } } } },
+    },
+  },
+} satisfies Prisma.StudentAbsenceJustificationRangeSelect
+
+type RangeListRow = Prisma.StudentAbsenceJustificationRangeGetPayload<{ select: typeof RANGE_LIST_SELECT }>
+
+/** El curso que se muestra es el del estudiante en el ciclo del justificativo, no el de hoy. */
+function serializeListedRange({ student, ...range }: RangeListRow) {
+  const enrollment = student.enrollments.find((row) => row.schoolYearId === range.schoolYearId)
+  return {
+    ...range,
+    student: {
+      id: student.id,
+      firstName: student.firstName,
+      lastName: student.lastName,
+      documentId: student.documentId,
+      courseName: enrollment?.courseOffering?.course?.name ?? null,
+    },
+  }
+}
+
+/**
+ * Los justificativos con sus filtros, como las licencias del personal: período, grupo, estado y
+ * una búsqueda por nombre, cédula o motivo, paginados y con los totales de todo el filtro.
+ *
+ * La búsqueda se hace acá y no en la base porque la base no ignora tildes: "perez" tiene que
+ * encontrar a Pérez. Lo demás filtra en la consulta, y lo que queda es lo de un ciclo.
+ */
+export async function listJustificationRanges(filter: RangeListFilter) {
+  const and: Prisma.StudentAbsenceJustificationRangeWhereInput[] = []
+  if (filter.studentId) and.push({ studentId: filter.studentId })
+  if (filter.schoolYearId) and.push({ schoolYearId: filter.schoolYearId })
+  if (filter.to) and.push({ fromYmd: { lte: filter.to } })
+  if (filter.from) and.push({ toYmd: { gte: filter.from } })
+  if (filter.status) and.push({ revokedAt: filter.status === 'active' ? null : { not: null } })
+  if (filter.courseOfferingId) and.push({ student: { enrollments: { some: { courseOfferingId: filter.courseOfferingId } } } })
+
+  const rows = await prisma.studentAbsenceJustificationRange.findMany({
+    where: { AND: and },
+    select: RANGE_LIST_SELECT,
+    orderBy: [{ fromYmd: 'desc' }, { createdAt: 'desc' }],
+  })
+  const matching = rows.filter((row) => rangeMatchesSearch(row, filter.q))
+
+  const pageSize = filter.pageSize ?? 50
+  const total = matching.length
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const page = Math.min(Math.max(1, filter.page ?? 1), totalPages)
+  const revoked = matching.filter((row) => row.revokedAt).length
+  return {
+    data: matching.slice((page - 1) * pageSize, page * pageSize).map(serializeListedRange),
+    pagination: { page, pageSize, total, totalPages },
+    summary: { total, active: total - revoked, revoked },
+  }
 }
 
 /**
  * Estudiantes con matrícula activa, de cualquier nivel, para elegir a quién cargarle un
  * justificativo. Adscripción y dirección no tienen `students.manage`: este buscador es lo único
- * que necesitan ver.
+ * que necesitan ver. Busca sin tildes, como la lista.
  */
 export async function searchJustifiableStudents(filter: { q: string; schoolYearId?: string | null }) {
-  const terms = filter.q.trim().split(/\s+/).filter(Boolean).slice(0, 3)
+  if (!foldForSearch(filter.q)) return []
   const rows = await prisma.studentEnrollment.findMany({
     where: {
       enrollmentStatus: 'ACTIVE',
       ...(filter.schoolYearId ? { schoolYearId: filter.schoolYearId } : {}),
-      AND: terms.map((term) => ({
-        student: {
-          OR: [
-            { firstName: { contains: term, mode: 'insensitive' as const } },
-            { lastName: { contains: term, mode: 'insensitive' as const } },
-            { documentId: { contains: term } },
-          ],
-        },
-      })),
     },
     select: {
       student: { select: { id: true, firstName: true, lastName: true, documentId: true } },
       courseOffering: { select: { course: { select: { name: true } } } },
     },
     orderBy: [{ student: { lastName: 'asc' } }, { student: { firstName: 'asc' } }],
-    take: 20,
   })
-  return rows.map((row) => ({ ...row.student, courseName: row.courseOffering?.course?.name ?? null }))
+  return rows
+    .filter((row) => studentMatchesSearch(row.student, filter.q))
+    .slice(0, 20)
+    .map((row) => ({ ...row.student, courseName: row.courseOffering?.course?.name ?? null }))
 }
 
 /** Rango vigente que cubre `ymd`, por estudiante. Lo usa el pase de lista. */

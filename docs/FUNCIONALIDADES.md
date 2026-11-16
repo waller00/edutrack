@@ -432,7 +432,11 @@ estudiantes, que no tienen cuenta en EduTrack. Son modelos y enums separados a p
     de quien lo cargó.
   - O **posterior**: al cargarlo justifica las ausencias ya marcadas del período.
   - La falta justificada vale media en los dos niveles.
-  - La pantalla lista los últimos cargados del ciclo; el nombre abre al estudiante.
+  - Funcionan como las licencias del personal: «Nuevo justificativo» elige al estudiante y marca
+    el período en el calendario de rango (un día, o del 1 al 8), con el motivo.
+  - La lista es la del ciclo, de a 50: se busca por nombre, cédula o motivo (sin tildes: «perez»
+    encuentra a Pérez) y se filtra por período (los que cubren algún día), curso y estado
+    (activos o revocados). El nombre abre la ficha de asistencia del estudiante.
   - Si el docente marca presente o tarde, gana su marca.
   - Revocar un rango deja de aplicarlo de ahí en adelante, pero no deshace lo ya justificado.
 - **Suplencias: un día cubierto, la lista es del suplente.**

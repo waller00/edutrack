@@ -65,7 +65,7 @@ const CONTENT: Partial<Record<ModuleId, StepContent>> = {
   'student-attendance': {
     task: 'Consultá la asistencia de un estudiante', instructions: 'Buscá por nombre, documento o curso y abrí «Ver asistencia». En la ficha, revisá las faltas y llegadas tarde. Usá las fechas y el filtro «Sólo faltas» para encontrar el registro que necesitás.',
     capabilities: [
-      { permission: 'student-attendance.justify', scope: 'all', text: 'Agregar licencias o justificativos desde la ficha, con sus fechas y motivo, o justificar una falta desde su registro.' },
+      { permission: 'student-attendance.justify', scope: 'all', text: 'Cargar justificativos con el período en el calendario y buscarlos por estudiante, motivo, curso, fechas o estado en «Justificativos»; o justificar una falta desde la ficha.' },
       { permission: 'student-attendance.take', scope: 'all', text: 'Pasar una lista que quedó sin pasar, desde «Listas sin pasar».' },
       { permission: 'student-attendance.manage', scope: 'all', text: 'Controlar y gestionar las listas de asistencia del centro.' },
     ],

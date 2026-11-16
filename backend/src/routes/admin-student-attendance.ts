@@ -205,7 +205,21 @@ const rangeSchema = z
   })
   .refine((v) => v.fromYmd <= v.toYmd, { message: 'La fecha desde no puede ser posterior a la hasta', path: ['toYmd'] })
 
-const rangeListSchema = z.object({ studentId: z.string().uuid().optional() })
+/** Un parámetro vacío (`?status=`) es lo mismo que no mandarlo. */
+const optionalParam = <T extends z.ZodTypeAny>(schema: T) => z.preprocess((value) => (value === '' ? undefined : value), schema.optional())
+
+const rangeListSchema = z
+  .object({
+    studentId: optionalParam(z.string().uuid()),
+    q: optionalParam(z.string().trim().max(80)),
+    from: optionalParam(z.string().refine(isYmdDateString, 'Fecha desde inválida')),
+    to: optionalParam(z.string().refine(isYmdDateString, 'Fecha hasta inválida')),
+    status: optionalParam(z.enum(['active', 'revoked'])),
+    courseOfferingId: optionalParam(z.string().uuid()),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .refine((v) => !v.from || !v.to || v.from <= v.to, { message: 'La fecha desde no puede ser posterior a la hasta', path: ['to'] })
 
 function sendRollCallError(res: any, error: unknown, label: string) {
   if (error instanceof RollCallError) {
@@ -233,10 +247,33 @@ r.get('/justification-ranges', requirePermission('student-attendance.justify', '
       institutionWide: true,
       requestedSchoolYearId: req.query.schoolYearId ? String(req.query.schoolYearId) : undefined,
     })
-    const data = await listJustificationRanges({ studentId: parsed.data.studentId, schoolYearId })
-    return res.json({ data })
+    return res.json(await listJustificationRanges({ ...parsed.data, schoolYearId }))
   } catch (error) {
     return sendRollCallError(res, error, 'ranges list')
+  }
+})
+
+/** Los grupos del ciclo con estudiantes matriculados: el filtro «Curso» de los justificativos. */
+r.get('/groups', async (req: any, res) => {
+  try {
+    const schoolYearId = await resolveSchoolYearIdForList(prisma, {
+      role: req.user?.role,
+      // Montado con alcance `all`: quien llega ve todo el centro y elige el ciclo.
+      institutionWide: true,
+      requestedSchoolYearId: req.query.schoolYearId ? String(req.query.schoolYearId) : undefined,
+    })
+    if (!schoolYearId) return res.json({ data: [] })
+    const offerings = await prisma.courseOffering.findMany({
+      where: { schoolYearId, studentEnrollments: { some: {} } },
+      select: { id: true, course: { select: { name: true } } },
+    })
+    const data = offerings
+      .map((offering) => ({ id: offering.id, name: offering.course.name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true }))
+    return res.json({ data })
+  } catch (error) {
+    console.error('[admin-student-attendance] groups:', error)
+    return res.status(500).json({ message: 'No se pudieron cargar los grupos' })
   }
 })
 

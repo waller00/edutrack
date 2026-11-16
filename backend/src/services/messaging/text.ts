@@ -1,4 +1,4 @@
-import { compareCodeUnits } from '../../lib/strings.js'
+import { compareCodeUnits, foldForSearch } from '../../lib/strings.js'
 
 /**
  * Partes puras de la mensajería: sin base de datos, para poder testearlas solas.
@@ -15,14 +15,8 @@ export function messagePreview(body: string, max = 90): string {
   return oneLine.length > max ? `${oneLine.slice(0, max - 1).trimEnd()}…` : oneLine
 }
 
-/** Minúsculas y sin tildes, para buscar "Gimenez" y encontrar "Giménez". */
-export function foldForSearch(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .trim()
-}
+/** Minúsculas y sin tildes: vive en `lib/strings.ts`, la usan también otras búsquedas. */
+export { foldForSearch }
 
 type NamedUser = { firstName?: string | null; lastName?: string | null; name?: string | null }
 

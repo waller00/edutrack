@@ -14,6 +14,7 @@ const { prismaMock } = vi.hoisted(() => ({
     studentAttendanceJustification: { create: vi.fn() },
     studentEnrollment: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     studentAbsenceJustificationRange: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+    courseOffering: { findMany: vi.fn() },
     auditLog: { create: vi.fn() },
     $executeRaw: vi.fn().mockResolvedValue(1),
     $transaction: vi.fn(),
@@ -351,22 +352,86 @@ describe("admin student-attendance routes", () => {
       expect(prismaMock.studentAbsenceJustificationRange.create).not.toHaveBeenCalled();
     });
 
+    const listedRange = (id: string, lastName: string, reason = "Licencia médica") => ({
+      id,
+      studentId: STUDENT,
+      schoolYearId: "sy-1",
+      fromYmd: "2026-05-11",
+      toYmd: "2026-05-12",
+      reason,
+      notes: null,
+      createdAt: new Date("2026-05-11T12:00:00.000Z"),
+      revokedAt: null,
+      student: {
+        id: STUDENT,
+        firstName: "Ana",
+        lastName,
+        documentId: "51234567",
+        enrollments: [{ schoolYearId: "sy-1", courseOffering: { course: { name: "7 EBI" } } }],
+      },
+    });
+
     it("lista los rangos del estudiante", async () => {
-      prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([{ id: "range-1" }]);
+      prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([listedRange("range-1", "Díaz")]);
       const res = await request(app())
-        .get(`/admin/student-attendance/justification-ranges?studentId=${STUDENT}`)
+        .get(`/admin/student-attendance/justification-ranges?studentId=${STUDENT}&pageSize=100`)
         .set("Authorization", `Bearer ${tok()}`);
       expect(res.status).toBe(200);
-      expect(res.body.data).toEqual([{ id: "range-1" }]);
+      expect(res.body.data).toEqual([
+        expect.objectContaining({ id: "range-1", student: expect.objectContaining({ lastName: "Díaz", courseName: "7 EBI" }) }),
+      ]);
+      expect(res.body.pagination).toEqual({ page: 1, pageSize: 100, total: 1, totalPages: 1 });
       expect(prismaMock.studentAbsenceJustificationRange.findMany.mock.calls[0][0].where).toEqual({
-        studentId: STUDENT,
-        schoolYearId: "sy-1",
+        AND: [{ studentId: STUDENT }, { schoolYearId: "sy-1" }],
       });
     });
 
-    it("el buscador trae estudiantes de cualquier nivel", async () => {
+    it("la lista busca sin tildes y filtra por período, estado y grupo", async () => {
+      prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([
+        listedRange("range-1", "Díaz", "Viaje familiar"),
+        listedRange("range-2", "Pérez"),
+      ]);
+      const res = await request(app())
+        .get("/admin/student-attendance/justification-ranges")
+        .query({ q: "diaz viaje", from: "2026-05-01", to: "2026-05-31", status: "active", courseOfferingId: STUDENT, page: "1" })
+        .set("Authorization", `Bearer ${tok()}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.map((row: { id: string }) => row.id)).toEqual(["range-1"]);
+      expect(res.body.summary).toEqual({ total: 1, active: 1, revoked: 0 });
+      expect(prismaMock.studentAbsenceJustificationRange.findMany.mock.calls[0][0].where.AND).toEqual([
+        { schoolYearId: "sy-1" },
+        { fromYmd: { lte: "2026-05-31" } },
+        { toYmd: { gte: "2026-05-01" } },
+        { revokedAt: null },
+        { student: { enrollments: { some: { courseOfferingId: STUDENT } } } },
+      ]);
+    });
+
+    it("un filtro vacío es como no mandarlo", async () => {
+      prismaMock.studentAbsenceJustificationRange.findMany.mockResolvedValue([]);
+      const res = await request(app())
+        .get("/admin/student-attendance/justification-ranges?q=&status=&from=&to=&courseOfferingId=")
+        .set("Authorization", `Bearer ${tok()}`);
+      expect(res.status).toBe(200);
+      expect(prismaMock.studentAbsenceJustificationRange.findMany.mock.calls[0][0].where).toEqual({ AND: [{ schoolYearId: "sy-1" }] });
+    });
+
+    it("400 con un período invertido o un estado que no existe", async () => {
+      const inverted = await request(app())
+        .get("/admin/student-attendance/justification-ranges?from=2026-05-31&to=2026-05-01")
+        .set("Authorization", `Bearer ${tok()}`);
+      const status = await request(app())
+        .get("/admin/student-attendance/justification-ranges?status=todos")
+        .set("Authorization", `Bearer ${tok()}`);
+      expect(inverted.status).toBe(400);
+      expect(status.status).toBe(400);
+      expect(prismaMock.studentAbsenceJustificationRange.findMany).not.toHaveBeenCalled();
+    });
+
+    it("el buscador trae estudiantes de cualquier nivel, sin importar las tildes", async () => {
       prismaMock.studentEnrollment.findMany.mockResolvedValue([
         { student: { id: STUDENT, firstName: "Ana", lastName: "Díaz", documentId: "1" }, courseOffering: { course: { name: "7 EBI" } } },
+        { student: { id: "otro", firstName: "Bruno", lastName: "Pérez", documentId: "2" }, courseOffering: { course: { name: "1.º BD" } } },
       ]);
       const res = await request(app())
         .get("/admin/student-attendance/justification-ranges/students?q=ana diaz")
@@ -374,8 +439,7 @@ describe("admin student-attendance routes", () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual([{ id: STUDENT, firstName: "Ana", lastName: "Díaz", documentId: "1", courseName: "7 EBI" }]);
       const where = prismaMock.studentEnrollment.findMany.mock.calls[0][0].where;
-      expect(where.courseOffering).toBeUndefined();
-      expect(where.AND).toHaveLength(2);
+      expect(where).toEqual({ enrollmentStatus: "ACTIVE", schoolYearId: "sy-1" });
     });
 
     it("con menos de dos letras no busca", async () => {
@@ -393,6 +457,31 @@ describe("admin student-attendance routes", () => {
         .post("/admin/student-attendance/justification-ranges/range-1/revoke")
         .set("Authorization", `Bearer ${tok()}`);
       expect(res.status).toBe(200);
+    });
+  });
+
+  describe("grupos del ciclo, para filtrar", () => {
+    it("trae los grupos con estudiantes, ordenados como se leen", async () => {
+      prismaMock.courseOffering.findMany.mockResolvedValue([
+        { id: "co-10", course: { name: "10 EBI" } },
+        { id: "co-2", course: { name: "2 EBI" } },
+        { id: "co-1", course: { name: "1.º BD" } },
+      ]);
+      const res = await request(app()).get("/admin/student-attendance/groups").set("Authorization", `Bearer ${tok()}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual([
+        { id: "co-1", name: "1.º BD" },
+        { id: "co-2", name: "2 EBI" },
+        { id: "co-10", name: "10 EBI" },
+      ]);
+      expect(prismaMock.courseOffering.findMany.mock.calls[0][0].where).toEqual({ schoolYearId: "sy-1", studentEnrollments: { some: {} } });
+    });
+
+    it("500 con un mensaje claro si falla la consulta", async () => {
+      prismaMock.courseOffering.findMany.mockRejectedValue(new Error("db down"));
+      const res = await request(app()).get("/admin/student-attendance/groups").set("Authorization", `Bearer ${tok()}`);
+      expect(res.status).toBe(500);
+      expect(res.body.message).toBe("No se pudieron cargar los grupos");
     });
   });
 

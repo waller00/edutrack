@@ -18,7 +18,7 @@ export type AttendanceTabId = 'estudiantes' | 'justificaciones' | 'pendientes'
  */
 export const ATTENDANCE_TABS: readonly { id: AttendanceTabId; label: string; permission: string }[] = [
   { id: 'estudiantes', label: 'Por estudiante', permission: 'student-attendance.read' },
-  { id: 'justificaciones', label: 'Carga rápida', permission: 'student-attendance.justify' },
+  { id: 'justificaciones', label: 'Justificativos', permission: 'student-attendance.justify' },
   { id: 'pendientes', label: 'Listas sin pasar', permission: 'student-attendance.manage' },
 ]
 

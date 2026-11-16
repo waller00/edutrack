@@ -63,7 +63,7 @@ export default function StudentAttendanceWorkspace() {
           <h2 className="text-lg font-semibold text-slate-900">Asistencia por estudiante</h2>
           <p className="mt-1 text-sm text-slate-600">Buscá al estudiante para ver sus faltas, llegadas tarde y licencias o justificativos.</p>
         </div>
-        {canJustify && <Link href="/admin/student-attendance?tab=justificaciones" className="btn-primary inline-flex items-center gap-2 text-sm"><Plus className="h-4 w-4" aria-hidden /> Agregar licencia o justificativo</Link>}
+        {canJustify && <Link href="/admin/student-attendance?tab=justificaciones&action=nuevo" className="btn-primary inline-flex items-center gap-2 text-sm"><Plus className="h-4 w-4" aria-hidden /> Agregar licencia o justificativo</Link>}
       </div>
       <label className="block max-w-xl text-sm font-medium text-slate-700">
         Buscar estudiante o curso{' '}

@@ -525,6 +525,10 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > (`student-attendance.justify` con alcance `all`). Cargado después, `createJustificationRange`
 > justifica las ausencias ya marcadas del período; cargado antes, las aplica `saveRollCall` al
 > pasar lista. La llegada tarde no se justifica.
+> La lista se filtra como las licencias del personal (período, curso, estado) y se busca por nombre,
+> cédula o motivo **en el servicio** (`listJustificationRanges`, `foldForSearch` de `lib/strings.ts`):
+> `contains` de Prisma no ignora tildes y «perez» no encontraba a Pérez. El alta marca el período
+> con `DateRangePicker`, igual que una licencia.
 
 > **"Reunión de boletín" es `isReportCardPeriod`** (`services/gradebook/period-closure.ts`):
 > reunión que pide C y juicio. EBI: 1.ª–4.ª Entrega; EMS: los semestres (son `TRAMO` con reunión,

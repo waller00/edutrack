@@ -30,6 +30,19 @@ describe('directorio y ficha de asistencia', () => {
     expect(state.push).toHaveBeenCalledWith('/admin/student-attendance?studentId=st1&action=justificar')
     expect(api).toHaveBeenCalledWith('/admin/student-attendance/students?q=&page=1&schoolYearId=sy1')
   })
+  it('«Agregar licencia o justificativo» abre la carga en Justificativos', async () => {
+    render(<StudentAttendanceWorkspace />)
+    expect(await screen.findByRole('link', { name: /Agregar licencia o justificativo/ })).toHaveAttribute('href', '/admin/student-attendance?tab=justificaciones&action=nuevo')
+  })
+  it('el historial de la ficha se acota con el calendario de rango', async () => {
+    render(<StudentAttendanceRecord studentId="st1" student={student} initiallyAdding={false} />)
+    await screen.findByText('Falta sin justificar')
+    fireEvent.click(screen.getByRole('button', { name: /^Período/ }))
+    fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '01/10/2026' } })
+    fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '31/10/2026' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/admin/student-attendance/students/st1?refresh=0&from=2026-10-01&to=2026-10-31&schoolYearId=sy1'))
+  })
   it('filtra el directorio por curso o nombre dentro del ciclo', async () => {
     render(<StudentAttendanceWorkspace />)
     fireEvent.change(screen.getByRole('textbox', { name: 'Buscar estudiante o curso' }), { target: { value: '7 EBI' } })
@@ -39,10 +52,11 @@ describe('directorio y ficha de asistencia', () => {
     render(<StudentAttendanceRecord studentId="st1" student={student} initiallyAdding={false} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Justificar falta del 05/10/26' }))
     expect(screen.getByRole('heading', { name: 'Agregar licencia o justificativo para Ana' })).toBeInTheDocument()
-    expect(screen.getAllByLabelText('Desde')[0]).toHaveValue('2026-10-05')
+    // El período del justificativo arranca en el día de la falta, en el calendario de rango.
+    expect(screen.getByRole('button', { name: /^Período del justificativo/ })).toHaveTextContent('05/10/2026')
     fireEvent.click(screen.getByRole('button', { name: 'Licencia médica' }))
     fireEvent.click(screen.getByRole('button', { name: 'Cargar justificativo' }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 falta(s) ya marcadas'))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Se justificó 1 falta ya marcada'))
     const post = vi.mocked(api).mock.calls.find(([, init]) => init?.method === 'POST')!
     expect(post[0]).toBe('/admin/student-attendance/justification-ranges')
     expect(JSON.parse(String(post[1]?.body))).toMatchObject({ studentId: 'st1', fromYmd: '2026-10-05', toYmd: '2026-10-05', reason: 'Licencia médica' })

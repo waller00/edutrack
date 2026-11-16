@@ -24,7 +24,7 @@ beforeEach(() => { state.query = ''; state.permissions = [...ADSCRIPCION, { id: 
 describe('asistencia centrada en el estudiante', () => {
   it('abre por estudiante y separa los indicadores del trabajo diario', () => {
     render(<StudentAttendanceTabs />)
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Por estudiante', 'Carga rápida', 'Listas sin pasar'])
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Por estudiante', 'Justificativos', 'Listas sin pasar'])
     expect(screen.getByText('fichas por estudiante')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Ver indicadores/ })).toHaveAttribute('href', '/admin/student-indicators?seccion=asistencia')
   })
@@ -51,7 +51,7 @@ describe('asistencia centrada en el estudiante', () => {
   it('cambiar pestaña limpia al estudiante y conserva los demás parámetros', () => {
     state.query = 'studentId=s1&action=justificar&schoolYearId=sy1'
     render(<StudentAttendanceTabs />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Carga rápida' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Justificativos' }))
     expect(routerMock.replace).toHaveBeenCalledWith('/admin/student-attendance?schoolYearId=sy1&tab=justificaciones', { scroll: false })
   })
   it.each(['seguidas', 'faltas'])('los avisos guardados de %s se abren en la lista de Indicadores de estudiantes', (tab) => {
