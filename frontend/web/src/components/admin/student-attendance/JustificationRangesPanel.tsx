@@ -24,7 +24,7 @@ import {
 import { PendingButtonContent } from '@/components/common/PendingButtonContent'
 import DateRangePicker from '@/components/forms/DateRangePicker'
 import ScrollRegion from '@/components/common/ScrollRegion'
-import StudentCombobox from '@/components/forms/StudentCombobox'
+import { studentMatches } from '@/components/forms/StudentCombobox'
 
 export type RangeStudent = {
   id: string
@@ -332,24 +332,100 @@ function RangeResults({
 
 type PickableStudent = RangeStudent & { courseOfferingId: string | null }
 
+/** La lista para elegir al estudiante: siempre a la vista, con su scroll, sin desplegable que se corte. */
+function StudentPickList({
+  students,
+  groups,
+  onPick,
+}: {
+  students: PickableStudent[] | null
+  groups: Group[]
+  onPick: (student: PickableStudent) => void
+}) {
+  const id = useId()
+  const [courseId, setCourseId] = useState('')
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  const loaded = students !== null
+  useEffect(() => {
+    if (loaded) searchRef.current?.focus()
+  }, [loaded])
+
+  const visible = (students ?? []).filter(
+    (student) =>
+      (!courseId || student.courseOfferingId === courseId) &&
+      studentMatches({ studentId: student.id, firstName: student.firstName, lastName: student.lastName, documentId: student.documentId }, query),
+  )
+  const countText = `${visible.length} ${visible.length === 1 ? 'estudiante' : 'estudiantes'}`
+
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)]">
+        <div>
+          <label htmlFor={`${id}-course`} className="mb-1 block text-sm font-medium text-slate-700">Curso</label>
+          <select id={`${id}-course`} value={courseId} onChange={(event) => setCourseId(event.target.value)} className="select-field min-h-11">
+            <option value="">Todos los cursos</option>
+            {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor={`${id}-q`} className="mb-1 block text-sm font-medium text-slate-700">Buscar estudiante</label>
+          <span className="relative block">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
+            <input
+              ref={searchRef}
+              id={`${id}-q`}
+              type="search"
+              value={query}
+              maxLength={80}
+              disabled={!loaded}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                // Enter elige al único que coincide.
+                if (event.key === 'Enter' && visible.length === 1) {
+                  event.preventDefault()
+                  onPick(visible[0]!)
+                }
+              }}
+              placeholder={loaded ? 'Nombre, apellido o cédula' : 'Cargando estudiantes…'}
+              className="input-field min-h-11 w-full pl-9"
+            />
+          </span>
+        </div>
+      </div>
+      <p className="text-xs text-slate-500" aria-live="polite">{loaded ? countText : 'Cargando estudiantes…'}</p>
+      <ul aria-label="Estudiantes" className="max-h-[50vh] min-h-[12rem] divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+        {loaded && visible.length === 0 && <li className="px-4 py-6 text-center text-sm text-slate-500">Ningún estudiante coincide.</li>}
+        {visible.map((student) => (
+          <li key={student.id}>
+            <button
+              type="button"
+              onClick={() => onPick(student)}
+              className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-emerald-50 focus:bg-emerald-50 focus:outline-none"
+            >
+              <span className="min-w-0 truncate font-medium text-slate-900">{fullName(student)}</span>
+              <span className="shrink-0 text-xs text-slate-500">{[student.courseName, student.documentId].filter(Boolean).join(' · ')}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /**
- * "Nuevo justificativo": un cartel al medio con el curso y el buscador de estudiantes. La lista sale
- * apenas se toca el buscador y se acota por curso o escribiendo (sin tildes); elegido el estudiante,
- * abajo el período, el motivo y las notas.
+ * "Nuevo justificativo": un cartel al medio. Primero el estudiante (curso, buscador y la lista a la
+ * vista); elegido, el período, el motivo y las notas, con "Cambiar estudiante" para volver.
  */
 function NewRangeDialog({ open, groups, onClose, onSaved }: { open: boolean; groups: Group[]; onClose: () => void; onSaved: (message: string) => void }) {
-  const id = useId()
   const year = useOptionalAdminSchoolYear()?.schoolYearScopedQuery ?? ''
-  const panelRef = useRef<HTMLDivElement>(null)
   const [students, setStudents] = useState<PickableStudent[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [courseId, setCourseId] = useState('')
-  const [studentId, setStudentId] = useState<string | null>(null)
+  const [student, setStudent] = useState<PickableStudent | null>(null)
 
   useEffect(() => {
     if (!open) {
-      setStudentId(null)
-      setCourseId('')
+      setStudent(null)
       return
     }
     let alive = true
@@ -368,15 +444,9 @@ function NewRangeDialog({ open, groups, onClose, onSaved }: { open: boolean; gro
     }
   }, [open, year])
 
-  // Con la lista cargada, el foco va al buscador: al tocarlo ya muestra a los estudiantes.
-  const ready = open && students !== null
-  useEffect(() => {
-    if (ready) panelRef.current?.querySelector<HTMLInputElement>('input[role="combobox"]')?.focus()
-  }, [ready])
-
   useEffect(() => {
     if (!open) return
-    // El Escape que cierra el calendario o la lista del buscador no cierra además el cartel.
+    // El Escape que cierra el calendario no cierra además el cartel.
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) onClose()
     }
@@ -385,58 +455,40 @@ function NewRangeDialog({ open, groups, onClose, onSaved }: { open: boolean; gro
   }, [open, onClose])
 
   if (!open) return null
-  const inCourse = (students ?? []).filter((student) => !courseId || student.courseOfferingId === courseId)
-  const options = inCourse.map((student) => ({
-    studentId: student.id,
-    firstName: student.firstName,
-    lastName: student.lastName,
-    documentId: student.documentId,
-    hint: courseId ? null : student.courseName,
-  }))
-  const student = inCourse.find((row) => row.id === studentId) ?? null
 
   return createPortal(
     <div role="presentation" className="responsive-modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={NEW_RANGE_TITLE_ID} className="responsive-modal-panel max-w-xl space-y-4 text-sm">
+      <div role="dialog" aria-modal="true" aria-labelledby={NEW_RANGE_TITLE_ID} className="responsive-modal-panel max-w-2xl space-y-4">
         <div className="flex items-start justify-between gap-2">
-          <h2 id={NEW_RANGE_TITLE_ID} className="text-lg font-semibold text-gray-900">Nuevo justificativo</h2>
+          <div>
+            <h2 id={NEW_RANGE_TITLE_ID} className="text-lg font-semibold text-gray-900">Nuevo justificativo</h2>
+            <p className="text-sm text-slate-500">{student ? 'Marcá el período y el motivo.' : 'Elegí al estudiante.'}</p>
+          </div>
           <button type="button" onClick={onClose} aria-label="Cerrar" className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
             <X className="h-5 w-5" aria-hidden />
           </button>
         </div>
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
-          <div>
-            <label htmlFor={`${id}-course`} className="mb-1 block text-xs text-gray-600">Curso</label>
-            <select
-              id={`${id}-course`}
-              value={courseId}
-              onChange={(event) => {
-                setCourseId(event.target.value)
-                setStudentId(null)
-              }}
-              className="select-field"
-            >
-              <option value="">Todos los cursos</option>
-              {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-            </select>
-          </div>
-          <StudentCombobox
-            students={options}
-            value={studentId}
-            onChange={setStudentId}
-            label="Estudiante"
-            disabled={students === null}
-            placeholder={students === null ? 'Cargando estudiantes…' : 'Buscá por nombre, apellido o cédula'}
-          />
-        </div>
         {loadError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{loadError}</p>}
         {student ? (
-          <RangeForm key={student.id} student={student} onCancel={onClose} onSaved={onSaved} />
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm">
+              <span className="font-medium text-emerald-900">
+                {fullName(student)}
+                {student.courseName ? ` · ${student.courseName}` : ''}
+              </span>
+              <button type="button" className="text-xs font-semibold text-emerald-800 hover:underline" onClick={() => setStudent(null)}>
+                Cambiar estudiante
+              </button>
+            </div>
+            <RangeForm key={student.id} student={student} onCancel={onClose} onSaved={onSaved} />
+          </>
         ) : (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-gray-500">Elegí el curso o escribí el nombre para encontrar al estudiante.</p>
-            <button type="button" className="btn-secondary text-sm" onClick={onClose}>Cancelar</button>
-          </div>
+          <>
+            <StudentPickList students={students} groups={groups} onPick={setStudent} />
+            <div className="flex justify-end">
+              <button type="button" className="btn-secondary text-sm" onClick={onClose}>Cancelar</button>
+            </div>
+          </>
         )}
       </div>
     </div>,

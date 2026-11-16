@@ -155,43 +155,48 @@ describe('<JustificationRangesPanel /> la lista', () => {
 })
 
 describe('<JustificationRangesPanel /> nuevo justificativo', () => {
-  /** Las opciones del buscador de estudiantes (no las del selector de curso). */
-  const studentOptions = (dialog: HTMLElement) => within(within(dialog).getByRole('listbox', { name: 'Estudiante' })).getAllByRole('option')
+  /** Los estudiantes de la lista del cartel. */
+  const studentButtons = (dialog: HTMLElement) => within(within(dialog).getByRole('list', { name: 'Estudiantes' })).getAllByRole('button')
 
   async function openDialog() {
     render(<JustificationRangesPanel />)
     fireEvent.click(await screen.findByRole('button', { name: /Nuevo justificativo/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Nuevo justificativo' })
-    const input = within(dialog).getByRole('combobox', { name: 'Estudiante' })
-    await waitFor(() => expect(input).not.toBeDisabled())
-    return { dialog, input }
+    const search = within(dialog).getByRole('searchbox', { name: 'Buscar estudiante' })
+    await waitFor(() => expect(search).not.toBeDisabled())
+    return { dialog, search }
   }
 
   async function openAndPickStudent() {
-    const { dialog, input } = await openDialog()
-    fireEvent.change(input, { target: { value: 'diaz' } })
-    fireEvent.mouseDown(within(dialog).getByRole('option', { name: /DÍAZ, Ana/ }))
+    const { dialog } = await openDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: /Díaz, Ana/ }))
     return dialog
   }
 
-  it('al abrir trae a los estudiantes del ciclo y la lista sale al tocar el buscador, con su curso', async () => {
-    const { dialog, input } = await openDialog()
+  it('la lista de estudiantes se ve apenas abre, con su curso y cédula, y el buscador tiene el foco', async () => {
+    const { dialog, search } = await openDialog()
     expect(mockedApi).toHaveBeenCalledWith('/admin/student-attendance/justification-ranges/students')
-    // El foco ya está en el buscador: la lista se ve sin escribir nada.
-    await waitFor(() => expect(input).toHaveFocus())
-    const options = studentOptions(dialog)
-    expect(options.map((o) => o.textContent)).toEqual(['DÍAZ, Ana7 EBI5123', 'PÉREZ, Bruno8 EBI6123'])
+    await waitFor(() => expect(search).toHaveFocus())
+    expect(studentButtons(dialog).map((b) => b.textContent)).toEqual(['Díaz, Ana7 EBI · 5123', 'Pérez, Bruno8 EBI · 6123'])
+    expect(within(dialog).getByText('2 estudiantes')).toBeInTheDocument()
   })
 
-  it('el curso acota la lista; escribir sin tildes también encuentra', async () => {
-    const { dialog, input } = await openDialog()
+  it('el curso acota la lista; escribir sin tildes también encuentra, y Enter elige al único', async () => {
+    const { dialog, search } = await openDialog()
     fireEvent.change(within(dialog).getByLabelText('Curso'), { target: { value: 'co-8' } })
-    fireEvent.focus(input)
-    expect(studentOptions(dialog).map((o) => o.textContent)).toEqual(['PÉREZ, Bruno6123'])
+    expect(studentButtons(dialog).map((b) => b.textContent)).toEqual(['Pérez, Bruno8 EBI · 6123'])
 
     fireEvent.change(within(dialog).getByLabelText('Curso'), { target: { value: '' } })
-    fireEvent.change(input, { target: { value: 'perez' } })
-    expect(studentOptions(dialog)).toHaveLength(1)
+    fireEvent.change(search, { target: { value: 'perez' } })
+    expect(studentButtons(dialog)).toHaveLength(1)
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(within(dialog).getByText('Pérez, Bruno · 8 EBI')).toBeInTheDocument()
+  })
+
+  it('sin coincidencias lo dice', async () => {
+    const { dialog, search } = await openDialog()
+    fireEvent.change(search, { target: { value: 'zzz' } })
+    expect(within(dialog).getByText('Ningún estudiante coincide.')).toBeInTheDocument()
   })
 
   it('elige al estudiante, marca el período en el calendario y guarda', async () => {
@@ -218,9 +223,11 @@ describe('<JustificationRangesPanel /> nuevo justificativo', () => {
     await waitFor(() => expect(listQueries()).toHaveLength(2))
   })
 
-  it('sin motivo no deja guardar', async () => {
+  it('sin motivo no deja guardar; «Cambiar estudiante» vuelve a la lista', async () => {
     const dialog = await openAndPickStudent()
     expect(within(dialog).getByRole('button', { name: 'Cargar justificativo' })).toBeDisabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cambiar estudiante' }))
+    expect(within(dialog).getByRole('list', { name: 'Estudiantes' })).toBeInTheDocument()
   })
 
   it('si la lista de estudiantes no carga, lo dice', async () => {
