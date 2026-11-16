@@ -477,6 +477,7 @@ function LicensesPageContent() {
             </button>}
             {canOpenCoverage(license) && <button
               type="button"
+              data-tour="staff-licenses.coverage"
               onClick={() => setCoverageLeaveId(license.id)}
               className="min-h-10 rounded-lg border border-emerald-200 px-3 text-xs font-medium text-emerald-800 hover:bg-emerald-50 focus:outline-none focus:ring-2 focus:ring-emerald-400"
             >

@@ -113,7 +113,13 @@ export const SCREEN_SPOTS: Partial<Record<ModuleId, Spot[]>> = {
       permission: { id: 'licenses.create', scope: 'all' },
     },
     { target: 'staff-licenses.filters', title: 'Buscá licencias', text: 'Filtrá por fechas o por persona.' },
-    { target: 'staff-licenses.list', title: 'Licencias del personal', text: 'Cada fila tiene la persona, el tipo de licencia y sus fechas.' },
+    { target: 'staff-licenses.list', title: 'Licencias del personal', text: 'Cada fila tiene la persona, el tipo de licencia, sus fechas y quién cubre sus clases.' },
+    {
+      target: 'staff-licenses.coverage',
+      title: 'Quién cubre sus clases',
+      text: 'En «Suplencias» elegís suplente y período para cada clase del docente. Se abre solo al crear su licencia.',
+      permission: { id: 'events.update', scope: 'all' },
+    },
   ],
   agenda: [
     { target: 'agenda.view', title: 'Lista o calendario', text: 'Elegí cómo ver el horario del centro.' },
@@ -124,6 +130,12 @@ export const SCREEN_SPOTS: Partial<Record<ModuleId, Spot[]>> = {
       title: 'Nueva actividad',
       text: 'Creá una clase, reunión o turno con sus participantes y cuándo se repite.',
       permission: { id: 'events.create', scope: 'all' },
+    },
+    {
+      target: 'agenda.period-coverage',
+      title: 'Suplencia por período',
+      text: 'Para cubrir a un docente varios días sin licencia: a quién, el período y quién da cada clase.',
+      permission: { id: 'events.update', scope: 'all' },
     },
   ],
   users: [

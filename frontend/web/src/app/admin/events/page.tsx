@@ -1467,6 +1467,7 @@ function AdminEventsContent() {
             </button>}
             {canUpdate && <button
               type="button"
+              data-tour="agenda.period-coverage"
               onClick={() => {
                 setMessage('')
                 setPeriodCoverageOpen(true)

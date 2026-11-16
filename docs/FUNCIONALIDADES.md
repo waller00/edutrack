@@ -311,6 +311,24 @@ Registro **sin login obligatorio** del alumnado:
 
 ---
 
+### 10 bis. Quién cubre las clases: suplencias por período (con o sin licencia)
+
+**Con licencia:** `/admin/licenses` → «Suplencias» en la licencia de un docente (se abre solo al crearla).
+**Sin licencia:** `/admin/events` → «Suplencia por período» (a quién se cubre, período y motivo).
+**Permiso:** `events.update` con alcance `all` (con licencia, además `licenses.update`): Administración y Secretaría.
+
+- Es el mismo panel en los dos casos: las clases del docente en esos días, cada una con su suplente,
+  su período (calendario de rango, "del 1 al 8") y sus días; "Mismo suplente/período para todas".
+- Cada día cubierto es una suplencia común (`createSubstitution`): la clase figura «Suplida» en la
+  Agenda, el suplente marca y pasa la lista, entra a la libreta del grupo hasta 7 días después de su
+  última clase, Moodle lo matricula por ese tiempo y recibe un aviso.
+- **Lo único que cambia con licencia:** al titular la ausencia le cuenta justificada; sin licencia,
+  sin justificar. La suplencia recuerda la licencia (`Substitution.medicalLeaveId`) y el historial de
+  licencias dice cuántas clases cubre cada una y quiénes.
+- Acortar o dar de baja la licencia borra sus suplencias que todavía no pasaron; las pasadas quedan.
+- Rutas: `GET/POST /medical-leaves/:id/coverage` y `GET/POST /substitutions/coverage`
+  (`services/leave-coverage.ts`).
+
 ## 11. Incidencias de asistencia
 
 - Tipos: llegada tarde, no-show docente, salida anticipada, etc.
