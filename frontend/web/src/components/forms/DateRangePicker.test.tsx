@@ -69,4 +69,25 @@ describe('DateRangePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Quitar fechas' }))
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ startDate: '', endDate: '' })
   })
+
+  it('un período sin fin se dice con openEndLabel, y el atajo keepStart conserva el inicio marcado', () => {
+    const onChange = vi.fn()
+    const { rerender } = render(
+      <DateRangePicker
+        label="Vigencia"
+        startDate="2026-11-16"
+        endDate=""
+        openEndLabel="hasta cierre del ciclo"
+        presets={[{ label: 'Hasta cierre del ciclo', startDate: '2026-11-16', endDate: '', keepStart: true }]}
+        onChange={onChange}
+      />,
+    )
+    expect(screen.getByRole('button', { name: /^Vigencia/ })).toHaveTextContent('16/11/2026 – hasta cierre del ciclo')
+    fireEvent.click(screen.getByRole('button', { name: /^Vigencia/ }))
+    fireEvent.click(screen.getByRole('button', { name: '20 de noviembre de 2026' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hasta cierre del ciclo' }))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ startDate: '2026-11-20', endDate: '' })
+    rerender(<DateRangePicker startDate="2026-11-16" endDate="" onChange={onChange} />)
+    expect(screen.getByRole('button', { name: /^Período/ })).toHaveTextContent('Desde 16/11/2026')
+  })
 })

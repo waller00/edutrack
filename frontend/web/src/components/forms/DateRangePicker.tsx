@@ -8,9 +8,17 @@ import DateField from './DateField'
 
 type DateRange = { startDate: string; endDate: string }
 
+/**
+ * Un atajo del calendario. `keepStart`: conserva el inicio que ya se marcó y sólo pone el fin
+ * (un `endDate` vacío es un período sin fin, como "hasta cierre del ciclo").
+ */
+export type RangePreset = DateRange & { label: string; keepStart?: boolean }
+
 type Props = DateRange & {
   onChange: (range: DateRange) => void
-  presets?: Array<DateRange & { label: string }>
+  presets?: RangePreset[]
+  /** Cómo se dice un período con inicio y sin fin ("hasta el cierre del ciclo"); si no, "Desde …". */
+  openEndLabel?: string
   /** Lo que dice arriba del botón: "Período" si no se dice otra cosa. */
   label?: string
 }
@@ -24,14 +32,14 @@ function ymd(date: Date) {
   return date.toISOString().slice(0, 10)
 }
 
-function rangeLabel({ startDate, endDate }: DateRange) {
+function rangeLabel({ startDate, endDate }: DateRange, openEndLabel?: string) {
   if (startDate && endDate) return startDate === endDate ? ymdToDmy(startDate) : `${ymdToDmy(startDate)} – ${ymdToDmy(endDate)}`
-  if (startDate) return `Desde ${ymdToDmy(startDate)}`
+  if (startDate) return openEndLabel ? `${ymdToDmy(startDate)} – ${openEndLabel}` : `Desde ${ymdToDmy(startDate)}`
   if (endDate) return `Hasta ${ymdToDmy(endDate)}`
   return 'Todo el período'
 }
 
-export default function DateRangePicker({ startDate, endDate, onChange, presets: customPresets, label = 'Período' }: Props) {
+export default function DateRangePicker({ startDate, endDate, onChange, presets: customPresets, label = 'Período', openEndLabel }: Props) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -95,7 +103,7 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
   weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay() + 6) % 7)
   const thirtyDaysAgo = new Date(todayDate)
   thirtyDaysAgo.setUTCDate(thirtyDaysAgo.getUTCDate() - 29)
-  const presets = customPresets ?? [
+  const presets: RangePreset[] = customPresets ?? [
     { label: 'Hoy', startDate: today, endDate: today },
     { label: 'Esta semana', startDate: ymd(weekStart), endDate: today },
     { label: 'Este mes', startDate: `${today.slice(0, 7)}-01`, endDate: today },
@@ -123,7 +131,7 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
         className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 hover:border-emerald-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600"
       >
         <CalendarDays className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-        <span id={`${id}-value`} className="min-w-0 flex-1">{rangeLabel({ startDate, endDate })}</span>
+        <span id={`${id}-value`} className="min-w-0 flex-1">{rangeLabel({ startDate, endDate }, openEndLabel)}</span>
         <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden />
       </button>
       {open && (
@@ -139,7 +147,7 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
         >
           <div className="grid grid-cols-2 gap-2">
             {presets.map((preset) => (
-              <button key={preset.label} type="button" onClick={() => apply({ startDate: preset.startDate, endDate: preset.endDate })} className="min-h-9 rounded-lg bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-emerald-50 hover:text-emerald-800">
+              <button key={preset.label} type="button" onClick={() => apply({ startDate: preset.keepStart && draft.startDate ? draft.startDate : preset.startDate, endDate: preset.endDate })} className="min-h-9 rounded-lg bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-emerald-50 hover:text-emerald-800">
                 {preset.label}
               </button>
             ))}

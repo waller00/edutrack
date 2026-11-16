@@ -554,6 +554,21 @@ describe('AdminEvents: la libreta de la clase ya es de otro docente', () => {
     return screen.findByRole('dialog', { name: 'Esta libreta ya tiene titular' })
   }
 
+  it('la vigencia de una actividad que se repite se marca en el calendario de rango', async () => {
+    render(<AdminEvents />)
+    await screen.findByText('No hay actividades')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Nueva actividad' })[0])
+    const modal = screen.getByTestId('create-event-modal')
+    fireEvent.click(within(modal).getByLabelText('Se repite'))
+    const picker = within(modal).getByRole('button', { name: /^Vigencia de la repetición/ })
+    fireEvent.click(picker)
+    fireEvent.change(within(modal).getByLabelText('Fecha inicio'), { target: { value: '01/03/2099' } })
+    fireEvent.change(within(modal).getByLabelText('Fecha fin'), { target: { value: '30/06/2099' } })
+    fireEvent.click(within(modal).getByRole('button', { name: 'Aplicar' }))
+    expect(picker).toHaveTextContent('01/03/2099 – 30/06/2099')
+    expect(within(modal).getByText(/Marcá el primer y el último día en que se repite/)).toBeInTheDocument()
+  })
+
   it('pregunta antes de crear, y al reemplazar crea la clase', async () => {
     await fillClass()
     expect(mockedApi).toHaveBeenCalledWith(expect.stringContaining('/events/gradebook-owner?courseId=c7&subjectId=bio&assignedUserId=t1'))

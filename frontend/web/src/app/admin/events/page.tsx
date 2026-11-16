@@ -1115,6 +1115,7 @@ function AdminEventsContent() {
   }
 
   const createMinStartDateYmd = getTodayYmdInUruguay()
+  const schoolYearOpenForEvents = Boolean(activeSchoolYear && activeSchoolYear.status !== 'CLOSED')
   const editMinStartDateYmd =
     editingEventScheduleSnapshot &&
     isUruguayWallDateTimeInPast(
@@ -2350,78 +2351,28 @@ function AdminEventsContent() {
                 
                 {/* Fechas: evento único o repetitivo */}
                 {newEvent.isRecurring ? (
-                  <div className="md:col-span-2 space-y-4 rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
-                    <div>
-                      <span className="block text-sm font-medium text-gray-800 mb-2">Vigencia de la repetición</span>
-                      <div className="space-y-2">
-                        <label className="grid cursor-pointer grid-cols-[auto_1fr] items-start gap-x-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm">
-                          <input
-                            type="radio"
-                            name="recurrenceRangeMode"
-                            checked={recurrenceRangeMode === 'school_year'}
-                            onChange={() => {
-                              setRecurrenceRangeMode('school_year')
-                              setNewEvent((prev) => ({ ...prev, recurrenceEnd: '' }))
-                            }}
-                            className="mt-0.5"
-                          />
-                          <span className="font-medium text-gray-900">Hasta cierre manual del año lectivo</span>
-                          <span className="col-start-2 mt-0.5 block text-xs text-gray-600">
-                            {activeSchoolYear && activeSchoolYear.status !== 'CLOSED'
-                              ? `Sigue disponible en ${schoolYearRangeLabel(activeSchoolYear)} hasta que el ciclo se cierre.`
-                              : 'Elegí un ciclo lectivo abierto en la barra superior para usar esta opción.'}
-                          </span>
-                        </label>
-                        <label className="grid cursor-pointer grid-cols-[auto_1fr] items-start gap-x-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm">
-                          <input
-                            type="radio"
-                            name="recurrenceRangeMode"
-                            checked={recurrenceRangeMode === 'custom'}
-                            onChange={() => setRecurrenceRangeMode('custom')}
-                            className="mt-0.5"
-                          />
-                          <span className="font-medium text-gray-900">Rango personalizado</span>
-                          <span className="col-start-2 mt-0.5 block text-xs text-gray-600">
-                            Elegí manualmente la fecha de inicio y la fecha de fin de la repetición.
-                          </span>
-                        </label>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <div>
-                        <label htmlFor="new-event-fecha-de-inicio" className="block text-sm font-medium text-gray-700 mb-1">Fecha de inicio</label>
-                        <DateField
-                          id="new-event-fecha-de-inicio"
-                          value={newEvent.startDate}
-                          min={createMinStartDateYmd}
-                          onChange={(v) => setNewEvent({ ...newEvent, startDate: v })}
-                          className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                        />
-                        <p className="mt-1 text-xs text-gray-500">Desde cuándo empieza a repetirse (primer día).</p>
-                      </div>
-                      {recurrenceRangeMode === 'custom' ? (
-                        <div>
-                          <label htmlFor="new-event-fecha-de-fin" className="block text-sm font-medium text-gray-700 mb-1">Fecha de fin</label>
-                          <DateField
-                            id="new-event-fecha-de-fin"
-                            value={newEvent.recurrenceEnd}
-                            min={newEvent.startDate || createMinStartDateYmd}
-                            onChange={(v) => setNewEvent({ ...newEvent, recurrenceEnd: v })}
-                            className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                          />
-                          <p className="mt-1 text-xs text-gray-500">Último día en que puede repetirse.</p>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col justify-center rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-                          <span className="font-medium">Vigencia</span>
-                          <span className="mt-1">
-                            {activeSchoolYear && activeSchoolYear.status !== 'CLOSED'
-                              ? 'Hasta cierre manual del ciclo'
-                              : 'Sin ciclo lectivo abierto'}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                  <div className="md:col-span-2 space-y-1 rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
+                    {/* Del primer al último día en que se repite, en el calendario de rango; sin fin, hasta cierre del ciclo. */}
+                    <DateRangePicker
+                      label="Vigencia de la repetición"
+                      startDate={newEvent.startDate}
+                      endDate={recurrenceRangeMode === 'school_year' ? '' : newEvent.recurrenceEnd}
+                      openEndLabel="hasta cierre del ciclo"
+                      presets={schoolYearOpenForEvents
+                        ? [{ label: 'Hasta cierre del ciclo', startDate: newEvent.startDate || createMinStartDateYmd, endDate: '', keepStart: true }]
+                        : []}
+                      onChange={({ startDate, endDate }) => {
+                        setRecurrenceRangeMode(endDate ? 'custom' : 'school_year')
+                        setNewEvent((prev) => ({ ...prev, startDate, recurrenceEnd: endDate }))
+                      }}
+                    />
+                    <p className="text-xs text-gray-600">
+                      {recurrenceRangeMode === 'school_year'
+                        ? schoolYearOpenForEvents && activeSchoolYear
+                          ? `Se repite hasta que se cierre el ${schoolYearRangeLabel(activeSchoolYear)}.`
+                          : 'Elegí un ciclo lectivo abierto en la barra superior, o marcá la fecha de fin.'
+                        : 'Marcá el primer y el último día en que se repite, o elegí «Hasta cierre del ciclo».'}
+                    </p>
                   </div>
                 ) : (
                   <div>
