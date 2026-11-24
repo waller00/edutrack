@@ -10,9 +10,9 @@ x-logging: &default-logging
 services:
   reverse-proxy:
     logging: *default-logging
-    # 1.30 estable, fijada por digest (la 1.27 no recibía parches desde abril de 2025). La config
+    # 1.30.8 estable, fijada por digest (la 1.27 no recibía parches desde abril de 2025). La config
     # se valida con esta misma imagen en CI y antes del deploy (scripts/check-nginx-config.sh).
-    image: nginx:1.30-alpine@sha256:583b7f2fce1cdb8da5ad5c39ebd3c33b98b87d493190e548bdee1fa8c619c311
+    image: nginx:1.30.8-alpine@sha256:6437a63b5c529f0e06162b3f593c0154cff6fa2ea0f94fd7c27928cb399e022d
     restart: unless-stopped
     # El master necesita root para el 80/443 y bajar a `nginx`; nada más gana privilegios.
     security_opt:
