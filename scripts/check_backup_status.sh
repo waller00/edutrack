@@ -9,7 +9,7 @@ set -euo pipefail
 
 STATUS_FILE="${STATUS_FILE:-/var/lib/edutrack/backup-status.json}"
 LOG_FILE="${LOG_FILE:-/var/log/edutrack-backup.log}"
-MAX_AGE_SECONDS="${MAX_AGE_SECONDS:-108000}" # 30 horas
+MAX_AGE_SECONDS="${MAX_AGE_SECONDS:-28800}" # 8 horas: 6 h de RPO + 2 h de margen
 STALE_STATE="${STALE_STATE:-/var/lib/edutrack/backup-stale-last}"
 METRICS_DIR="${METRICS_DIR:-/var/lib/edutrack-watchdog/textfile}"
 

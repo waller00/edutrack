@@ -22,7 +22,7 @@ No se respaldan imágenes Docker, build cache, Prometheus, Grafana ni Loki.
 - Repositorio restic cifrado.
 - Bucket: `backup-edutrack`.
 - Endpoint: `https://c1f5e0939e83a94618128b561cf8e102.us.r2.cloudflarestorage.com`.
-- Retención: 15 snapshots diarios.
+- Retención: 30 snapshots (5 por día × 6 días).
 - Cifrado: restic.
 - El repositorio no se publica y las credenciales S3 viven fuera del repositorio.
 
@@ -30,9 +30,9 @@ No se respaldan imágenes Docker, build cache, Prometheus, Grafana ni Loki.
 
 - Repositorio restic independiente.
 - Ruta: `/var/backups/backups/restic-edutrack`.
-- Acceso: usuario `backup` por SFTP; no se instala restic en testing.
+- Acceso: usuario `backup` por SFTP; testing tiene `restic 0.12.1` para verificaciones locales.
 - Contraseña restic propia: `/root/.restic-testing-password`.
-- Retención: 15 snapshots diarios.
+- Retención: 30 snapshots (5 por día × 6 días).
 - Solo almacena blobs cifrados; no hay dumps planos.
 - Si testing se cae, el backup principal en R2 sigue disponible.
 
@@ -41,12 +41,16 @@ No se respaldan imágenes Docker, build cache, Prometheus, Grafana ni Loki.
 Cron de root:
 
 ```cron
-0 3 * * * cd /root/edutrack && ./scripts/backup_all_restic.sh >> /var/log/edutrack-backup.log 2>&1
+0 2 * * * cd /root/edutrack && PRUNE=1 ./scripts/backup_all_restic.sh >> /var/log/edutrack-backup.log 2>&1
+0 8,17,22 * * * cd /root/edutrack && ./scripts/backup_all_restic.sh >> /var/log/edutrack-backup.log 2>&1
+30 12 * * * cd /root/edutrack && ./scripts/backup_all_restic.sh >> /var/log/edutrack-backup.log 2>&1
 17 * * * * /root/edutrack/scripts/check_backup_status.sh >> /var/log/edutrack-backup.log 2>&1
 30 4 * * 0 /root/edutrack/scripts/check_restic_integrity.sh >/dev/null 2>&1
 ```
 
-El backup corre a las **03:00 locales** (06:00 UTC). Primero escribe en R2 y después replica el snapshot al repositorio SFTP de testing. Si testing falla, el backup de R2 no se considera fallido; se emite `TESTING_BACKUP_FAILED`. El chequeo de estado corre cada hora y avisa si el último éxito tiene más de 30 horas. La verificación de integridad corre los domingos a las 04:30 y lee el 5% de los data packs.
+Los backups corren **5 veces por día**: 02:00, 08:00, 12:30, 17:00 y 22:00 locales (America/Montevideo). El primero, de las 02:00, ejecuta además `prune`; los otros cuatro solo aplican retención. Primero se escribe en R2 y después se replica el snapshot al repositorio SFTP de testing. Si testing falla, el backup de R2 no se considera fallido; se emite `TESTING_BACKUP_FAILED`. El chequeo de estado corre cada hora y avisa si el último éxito tiene más de **8 horas** (6 h de RPO + 2 h de margen). La verificación de integridad corre los domingos a las 04:30 y lee el 5% de los data packs.
+
+La retención es de **30 snapshots** por repositorio: 5 por día durante 6 días. El RPO máximo objetivo es **6 horas**.
 
 ## Archivos y secretos
 
@@ -115,7 +119,7 @@ Reglas:
 - `100706` — `TESTING_BACKUP_OK` (nivel 3).
 - `100707` — `TESTING_BACKUP_FAILED` (nivel 10).
 
-El chequeo horario escribe `BACKUP_STALE` una vez por día si el último éxito supera las 30 horas. El backup escribe `R2_USAGE_HIGH` si `restic stats --mode raw-data` supera 8 GB.
+El chequeo horario escribe `BACKUP_STALE` una vez por día si el último éxito supera las **8 horas**. El backup escribe `R2_USAGE_HIGH` si `restic stats --mode raw-data` supera 8 GB.
 
 ## Pendientes
 
@@ -124,6 +128,6 @@ El chequeo horario escribe `BACKUP_STALE` una vez por día si el último éxito 
 - Agente Wazuh en testing: **instalado y activo**. Testing está en Tailscale (`100.98.120.16`); el agente monitorea FIM de configuración y disco (chequeo cada 15 minutos). El backup de testing es un repositorio restic cifrado, no archivos planos.
 - Verificación semanal `restic check --read-data-subset=5%`: implementada los domingos 04:30 sobre R2.
 - Segunda copia restic en testing: implementada por SFTP. Falta su propia verificación periódica.
-- Prueba de restore mensual documentada: pendiente.
+- Prueba de restore: primera prueba documentada el **25/11/2026**; RTO de datos 8 min 51 s, RTO de servicio en testing 10 min 51 s y RPO observado 10 h 34 min. Siguiente prueba: trimestral. Procedimiento: `Procedimiento-Restauracion-Backups.docx`.
 - Rotar las credenciales S3 que se compartieron por chat y revocar el token de Cloudflare usado solo para la creación inicial.
 - Backups viejos de PostgreSQL en testing y locales: eliminados.
