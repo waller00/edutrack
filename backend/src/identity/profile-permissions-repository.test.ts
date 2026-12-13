@@ -95,7 +95,7 @@ describe('listPermissionCatalog', () => {
     prismaMock.permission.findMany.mockResolvedValueOnce([])
     await listPermissionCatalog()
     expect(prismaMock.permission.findMany.mock.calls[0][0].where).toEqual({
-      code: { notIn: ['licenses.approve', 'attendance.biometric'] },
+      code: { notIn: ['licenses.approve', 'attendance.biometric', 'attendance.create'] },
     })
   })
 })
@@ -331,7 +331,7 @@ describe('seed de matriz canónica', () => {
     prismaMock.rolePermission.count.mockResolvedValue(10)
     await ensureDefaultProfilePermissionsIfNeeded()
     expect(prismaMock.rolePermission.updateMany).toHaveBeenCalledWith({
-      where: { enabled: true, permission: { code: { in: ['licenses.approve', 'attendance.biometric'] } } },
+      where: { enabled: true, permission: { code: { in: ['licenses.approve', 'attendance.biometric', 'attendance.create'] } } },
       data: { enabled: false },
     })
   })

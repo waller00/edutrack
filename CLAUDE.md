@@ -252,10 +252,19 @@ docker compose up -d --build auth  # rebuild solo el backend
 > ausencia le cuenta justificada; sin licencia, sin justificar. Acortar o dar de baja la licencia borra sus suplencias
 > que todavía no pasaron (`releaseLeaveCoverage`); las pasadas quedan. El calendario marca «Suplida».
 
-> **El marcado manual del personal es "ahora".** `POST /attendance/register` toma la hora del
-> servidor, sólo vale para una clase que se dicta hoy (`classifyOccurrence`) y abre con la misma
-> anticipación que el reloj (`earlyEntryWindowMinutes`). Como el biométrico, guarda `date` = inicio
-> del día civil y `time` = instante. Alimenta la liquidación: no aceptar hora ni día del cliente.
+> **La marca del personal la pone el reloj; a mano, sólo Secretaría.** Nadie marca su propia
+> asistencia: se sacó `POST /attendance/register` y `attendance.create` está en
+> `RETIRED_PERMISSION_CODES` (13/12/2026). No devolverlos "por si falla el reloj". Si el reloj no
+> tomó a alguien, Secretaría o Administración (`attendance.update` `all`) lo cargan, si quieren, en
+> Asistencia del personal → «Registrar marca» (`POST /attendance/manual-mark`,
+> `services/attendance/manual-mark.ts`): hora real, motivo obligatorio, sólo clases que existieron
+> ese día, hasta 30 días atrás (lo mismo que acepta el reloj), ni con licencia ni en feriado, y al
+> titular de un día cubierto no (la marca es del suplente). Queda con `manualRecordedAt`, quién y
+> por qué, nota «Cargada a mano: …» (sale en la liquidación), auditada
+> (`ATTENDANCE_MANUAL_RECORDED`) y a la vista del docente. Es opcional: sin marca, la clase es
+> ausencia. **El reloj manda:** si después llega su marca para ese turno, toma la fila
+> (`adoptManualMarkForReaderPunch`, `ATTENDANCE_MANUAL_REPLACED_BY_READER`). Una ausencia sin marca
+> del reloj no pasa a presente con «Editar» (`PRESENCE_NEEDS_MARK`): se carga la marca.
 
 > **«Mis asistencias» cuenta lo propio y abre en el ciclo lectivo.** `/attendance/summary` trae
 > `ownStats` (sin las clases que cubrió como suplente: en `stats` suman a esperadas y presentes) y

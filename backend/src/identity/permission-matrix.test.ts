@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PROFILE_PERMISSIONS, type BuiltinProfileRole } from './profile-permissions-defaults.js'
+import { DEFAULT_PROFILE_PERMISSIONS, RETIRED_PERMISSION_CODES, type BuiltinProfileRole } from './profile-permissions-defaults.js'
 
 /**
  * La matriz de permisos contra las rutas.
@@ -40,10 +40,7 @@ const grantsOf = (role: BuiltinProfileRole) =>
   new Map(DEFAULT_PROFILE_PERMISSIONS[role].filter((p) => p.enabled).map((p) => [p.id, p.scope]))
 
 /** Permisos que ninguna matriz de fábrica concede a propósito: sólo los da un perfil a medida. */
-const CUSTOM_PROFILE_ONLY: Record<string, string> = {
-  // Marcar la propia asistencia a mano: se le quitó a docente y staff (REMOVED_PROFILE_PERMISSION_IDS).
-  'attendance.create': 'registro manual de asistencia',
-}
+const CUSTOM_PROFILE_ONLY: Record<string, string> = {}
 
 describe('matriz de permisos vs. rutas', () => {
   it('toda ruta pide un permiso que algún rol de fábrica tiene (salvo los de perfiles a medida)', () => {
@@ -54,6 +51,11 @@ describe('matriz de permisos vs. rutas', () => {
       .filter(([permission]) => !granted.has(permission) && !(permission in CUSTOM_PROFILE_ONLY))
       .map(([permission, files]) => `${permission} (${[...files].join(', ')})`)
     expect(orphans).toEqual([])
+  })
+
+  it('nadie marca su propia asistencia: attendance.create está retirado y ninguna ruta lo pide', () => {
+    expect(RETIRED_PERMISSION_CODES).toContain('attendance.create')
+    expect(permissionsUsed().has('attendance.create')).toBe(false)
   })
 
   it('las descargas de libretas y boletines piden gradebook.export, no read ni exports.create', () => {

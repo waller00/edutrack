@@ -99,6 +99,12 @@ export const SCREEN_SPOTS: Partial<Record<ModuleId, Spot[]>> = {
     { target: 'staff-attendance.filters', title: 'Elegí período y persona', text: 'Filtrá las marcas del personal por fechas, persona o clase.' },
     { target: 'staff-attendance.table', title: 'Marcas e incidencias', text: 'Cada fila es una entrada o salida; abrí a una persona para ver su detalle.' },
     {
+      target: 'staff-attendance.register',
+      title: 'Si el reloj no tomó a alguien',
+      text: 'Cargá su marca con la hora real y el motivo. Queda como «Cargada a mano» y, si después llega la del reloj, vale la del reloj.',
+      permission: { id: 'attendance.update', scope: 'all' },
+    },
+    {
       target: 'staff-attendance.export',
       title: 'Exportar',
       text: 'Bajá la asistencia o las novedades para liquidar sueldos.',

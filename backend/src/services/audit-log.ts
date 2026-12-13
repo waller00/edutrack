@@ -36,6 +36,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   BIOMETRIC_LINK_CANCELLED: "Vinculación biométrica cancelada",
   BIOMETRIC_MAPPING_REMOVED: "Vínculo biométrico eliminado",
   ATTENDANCE_MANUAL_UPDATED: "Asistencia modificada manualmente",
+  ATTENDANCE_MANUAL_RECORDED: "Marca del personal cargada a mano",
+  ATTENDANCE_MANUAL_REPLACED_BY_READER: "Marca cargada a mano reemplazada por la del reloj",
   ATTENDANCE_JUSTIFIED: "Asistencia justificada",
   ATTENDANCE_INCIDENT_RESOLVED: "Incidente de asistencia resuelto",
   SUBSTITUTION_CREATED: "Suplencia registrada",

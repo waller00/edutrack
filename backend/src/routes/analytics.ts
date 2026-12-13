@@ -60,8 +60,9 @@ const timelineStatusFilterValues = [
 ] as const
 
 const timelineTypeFilterOptions = [
-  { value: 'BIOMETRIC_ENTRY', label: 'Entrada por huella' },
-  { value: 'BIOMETRIC_EXIT', label: 'Salida por huella' },
+  // Incluyen las marcas que cargó Secretaría porque el reloj no las tomó (`manual` en cada item).
+  { value: 'BIOMETRIC_ENTRY', label: 'Entrada' },
+  { value: 'BIOMETRIC_EXIT', label: 'Salida' },
   { value: 'CLASS_ATTENDANCE', label: 'Clase' },
   { value: 'SUBSTITUTION', label: 'Suplencia' },
   { value: 'JUSTIFICATION', label: 'Justificación' },
@@ -93,6 +94,8 @@ type TimelineItem = {
   event?: { id: string; title: string } | null
   /** Pase de lista de los alumnos en esa clase; `null` si la clase no lleva lista (suspendida). */
   rollCall?: DayRollCall | null
+  /** Entrada o salida que cargó Secretaría porque el reloj no la tomó. */
+  manual?: boolean
 }
 
 function todayYmdUruguay() {
@@ -371,6 +374,7 @@ async function computeAttendanceTimeline(data: z.infer<typeof attendanceTimeline
       status: true,
       time: true,
       notes: true,
+      manualRecordedAt: true,
       user: { select: { id: true, name: true, email: true, firstName: true, lastName: true } },
       event: {
         select: {
@@ -393,13 +397,19 @@ async function computeAttendanceTimeline(data: z.infer<typeof attendanceTimeline
     if (group) groups.set(group.id, group)
 
     const isOut = rowStatus === 'OUT_OF_SCHEDULE'
+    // La cargó Secretaría porque el reloj no la tomó: no es "por huella".
+    const manual = Boolean(row.manualRecordedAt)
+    const what = row.type === 'CHECK_OUT' ? 'salida' : 'entrada'
     items.push({
       id: `attendance:${row.id}`,
       time: formatTimeLabel(row.time),
       sortTime: new Date(row.time).toISOString(),
       type: isOut ? 'OUT_OF_SCHEDULE_PUNCH' : row.type === 'CHECK_OUT' ? 'BIOMETRIC_EXIT' : 'BIOMETRIC_ENTRY',
       status: isOut ? 'OUT_OF_SCHEDULE' : 'REGISTERED',
-      title: `${teacher?.name || 'Docente'} ${row.type === 'CHECK_OUT' ? 'registró salida por huella' : 'registró entrada por huella'}`,
+      manual,
+      title: manual
+        ? `${teacher?.name || 'Docente'}: ${what} cargada a mano`
+        : `${teacher?.name || 'Docente'} registró ${what} por huella`,
       detail: isOut ? 'Marcación sin horario asignado' : row.event?.title || 'Marcación biométrica',
       teacher,
       group,

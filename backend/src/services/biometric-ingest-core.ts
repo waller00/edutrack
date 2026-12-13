@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import { AuditAction } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import { buildBiometricAttendancePayload, getAttendanceStatus } from "../attendance/attendance-logic.js";
-import { uruguayStartOfDayFromInstant } from "../config/app-timezone.js";
+import { formatUruguayHhMm, uruguayStartOfDayFromInstant } from "../config/app-timezone.js";
+import { recordAuditEvent } from "./audit-log.js";
 import { getAttendanceOperationalSettings } from "../config/system-settings.js";
 import { findApprovedLicenseCoveringEventTime } from "./medicalLeaveReconciliation.js";
 import { isNonWorkingDate } from "./non-working-days.js";
@@ -50,6 +52,107 @@ function isVeryLateArrival(minutesLate: number | null, noShowGraceMinutes: numbe
 
 function isWithinDuplicateWindow(a: Date, b: Date, windowMinutes: number) {
   return windowMinutes > 0 && Math.abs(a.getTime() - b.getTime()) <= windowMinutes * 60 * 1000;
+}
+
+type DayMark = { id: string; type: "CHECK_IN" | "CHECK_OUT"; time: Date; manualRecordedAt: Date | null };
+
+/**
+ * El tipo de una marca que llega sin él: alterna con la última del día. Junto a una marca cargada a
+ * mano (dentro de la ventana de repetidas) es esa misma marca, que el reloj después reemplaza.
+ */
+function untypedPunchType(lastAttendance: DayMark | null, occurredAt: Date, windowMinutes: number): "CHECK_IN" | "CHECK_OUT" {
+  if (lastAttendance?.manualRecordedAt && isWithinDuplicateWindow(occurredAt, lastAttendance.time, windowMinutes)) {
+    return lastAttendance.type;
+  }
+  return !lastAttendance || lastAttendance.type === "CHECK_OUT" ? "CHECK_IN" : "CHECK_OUT";
+}
+
+type ReplacedManualMark = {
+  attendanceId: string;
+  userId: string;
+  previousTime: Date;
+  previousStatus: string;
+  recordedById: string | null;
+  newTime: Date;
+  newStatus: string;
+};
+
+/**
+ * El reloj manda. Si llega su marca para el turno de una cargada a mano por Secretaría (el reloj
+ * estaba sin conexión y la tenía guardada), toma esa fila con su hora y su estado, y queda vinculada
+ * a la marca cruda. La carga queda en la auditoría.
+ */
+async function adoptManualMarkForReaderPunch(tx: any, params: {
+  manual: { id: string; time: Date; status: string; manualRecordedById: string | null };
+  punch: {
+    deviceDbId: string;
+    mappingId: string;
+    userId: string;
+    deviceUserId: string;
+    externalId?: string;
+    occurredAt: Date;
+    punchType: "CHECK_IN" | "CHECK_OUT";
+    payload: unknown;
+  };
+  status: string;
+  notes: string | null | undefined;
+  schoolYearId: string | null;
+}) {
+  const attendance = await tx.attendance.update({
+    where: { id: params.manual.id },
+    data: {
+      time: params.punch.occurredAt,
+      status: params.status as any,
+      notes: params.notes ?? null,
+      schoolYearId: params.schoolYearId ?? undefined,
+      manualRecordedAt: null,
+      manualRecordedById: null,
+      manualReason: null,
+    },
+    select: { id: true, type: true, status: true, date: true, time: true, eventId: true, notes: true },
+  });
+  const punch = await tx.biometricPunch.create({
+    data: {
+      deviceId: params.punch.deviceDbId,
+      mappingId: params.punch.mappingId,
+      userId: params.punch.userId,
+      attendanceId: attendance.id,
+      deviceUserId: params.punch.deviceUserId,
+      externalId: params.punch.externalId,
+      occurredAt: params.punch.occurredAt,
+      punchType: params.punch.punchType,
+      processStatus: "PROCESSED",
+      payload: params.punch.payload as object,
+    },
+    select: { id: true },
+  });
+  const replacedManualMark: ReplacedManualMark = {
+    attendanceId: attendance.id,
+    userId: params.punch.userId,
+    previousTime: params.manual.time,
+    previousStatus: params.manual.status,
+    recordedById: params.manual.manualRecordedById,
+    newTime: params.punch.occurredAt,
+    newStatus: params.status,
+  };
+  return { duplicate: false as const, punchId: punch.id, attendance, replacedManualMark };
+}
+
+function auditManualMarkReplaced(replaced: ReplacedManualMark) {
+  recordAuditEvent({
+    action: AuditAction.ATTENDANCE_MANUAL_REPLACED_BY_READER,
+    actorUserId: null,
+    entityType: "Attendance",
+    entityId: replaced.attendanceId,
+    metadata: {
+      userId: replaced.userId,
+      previousTime: formatUruguayHhMm(new Date(replaced.previousTime)),
+      previousStatus: replaced.previousStatus,
+      newTime: formatUruguayHhMm(replaced.newTime),
+      newStatus: replaced.newStatus,
+      recordedById: replaced.recordedById,
+    },
+  });
 }
 
 function endOfUtcDay(startOfDay: Date) {
@@ -215,7 +318,11 @@ async function materializeCoveredEventAttendances(tx: any, params: {
   return created;
 }
 
-async function materializeOriginalTeacherSubstitutionAbsence(tx: any, params: {
+/**
+ * La entrada del suplente deja la fila `SUBSTITUTED` del titular. La usan el reloj y la carga a mano
+ * de Secretaría (`services/attendance/manual-mark.ts`), así una marca cargada hace lo mismo que la del reloj.
+ */
+export async function materializeOriginalTeacherSubstitutionAbsence(tx: any, params: {
   substituteUserId: string;
   eventId: string | null;
   attendanceDate: Date;
@@ -511,13 +618,19 @@ export async function processBiometricIngest(params: BiometricIngestParams): Pro
       }
 
       let resolvedType: "CHECK_IN" | "CHECK_OUT" = punchType ?? "CHECK_IN";
-      const lastAttendance = await tx.attendance.findFirst({
+      const lastAttendance: DayMark | null = await tx.attendance.findFirst({
         where: { userId: mapping.userId, date: attendanceDate },
         orderBy: { time: "desc" },
-        select: { id: true, type: true, time: true },
+        select: { id: true, type: true, time: true, manualRecordedAt: true },
       });
 
-      if (!punchType && lastAttendance && isWithinDuplicateWindow(occurredAt, lastAttendance.time, runtimeSettings.biometricDuplicateWindowMinutes)) {
+      // Una cargada a mano no hace "repetida" a la del reloj: el reloj la reemplaza más abajo.
+      if (
+        !punchType &&
+        lastAttendance &&
+        !lastAttendance.manualRecordedAt &&
+        isWithinDuplicateWindow(occurredAt, lastAttendance.time, runtimeSettings.biometricDuplicateWindowMinutes)
+      ) {
         const duplicateType = lastAttendance.type;
         const duplicatePunch = await createDuplicatePunch(tx, {
           deviceDbId,
@@ -572,7 +685,7 @@ export async function processBiometricIngest(params: BiometricIngestParams): Pro
       }
 
       if (!punchType) {
-        resolvedType = !lastAttendance || lastAttendance.type === "CHECK_OUT" ? "CHECK_IN" : "CHECK_OUT";
+        resolvedType = untypedPunchType(lastAttendance, occurredAt, runtimeSettings.biometricDuplicateWindowMinutes);
       } else {
         const windowStart = new Date(occurredAt.getTime() - runtimeSettings.biometricDuplicateWindowMinutes * 60 * 1000);
         const windowEnd = new Date(occurredAt.getTime() + runtimeSettings.biometricDuplicateWindowMinutes * 60 * 1000);
@@ -584,6 +697,7 @@ export async function processBiometricIngest(params: BiometricIngestParams): Pro
                   date: attendanceDate,
                   type: punchType,
                   time: { gte: windowStart, lte: windowEnd },
+                  manualRecordedAt: null,
                 },
                 orderBy: { time: punchType === "CHECK_IN" ? "asc" : "desc" },
                 select: { id: true, type: true, time: true },
@@ -688,9 +802,51 @@ export async function processBiometricIngest(params: BiometricIngestParams): Pro
               eventId: linkage.attendanceEventId,
               type: resolvedType,
             },
-            select: { id: true, type: true, time: true },
+            select: { id: true, type: true, time: true, status: true, manualRecordedAt: true, manualRecordedById: true },
           })
         : null;
+
+      const readerAttendanceData = {
+        ...buildBiometricAttendancePayload({
+          userId: mapping.userId,
+          attendanceDate,
+          attendanceTime: occurredAt,
+          deviceId: deviceCode,
+          eventId: linkage.attendanceEventId || undefined,
+          schoolYearId,
+          isLate,
+          status: status as any,
+          type: resolvedType,
+        }),
+        ...(!linkage.attendanceEventId
+          ? {
+              notes: `Marcación sin horario asignado - Dispositivo: ${deviceCode || "N/A"}`,
+            }
+          : {}),
+        ...(isVeryLate && minutesLate !== null
+          ? { notes: `Llegada muy tarde: ${minutesLate} min tarde - Dispositivo: ${deviceCode || "N/A"}` }
+          : {}),
+      };
+
+      if (existingEventAttendance?.manualRecordedAt) {
+        const adopted = await adoptManualMarkForReaderPunch(tx, {
+          manual: existingEventAttendance,
+          punch: {
+            deviceDbId,
+            mappingId: mapping.id,
+            userId: mapping.userId,
+            deviceUserId,
+            externalId,
+            occurredAt,
+            punchType: resolvedType,
+            payload,
+          },
+          status,
+          notes: readerAttendanceData.notes,
+          schoolYearId,
+        });
+        return { ...adopted, isLate };
+      }
 
       if (existingEventAttendance) {
         const duplicatePunch = await createDuplicatePunch(tx, {
@@ -729,27 +885,7 @@ export async function processBiometricIngest(params: BiometricIngestParams): Pro
       }
 
       const attendance = await tx.attendance.create({
-        data: {
-          ...buildBiometricAttendancePayload({
-            userId: mapping.userId,
-            attendanceDate,
-            attendanceTime: occurredAt,
-            deviceId: deviceCode,
-            eventId: linkage.attendanceEventId || undefined,
-            schoolYearId,
-            isLate,
-            status: status as any,
-            type: resolvedType,
-          }),
-          ...(!linkage.attendanceEventId
-            ? {
-                notes: `Marcación sin horario asignado - Dispositivo: ${deviceCode || "N/A"}`,
-              }
-            : {}),
-          ...(isVeryLate && minutesLate !== null
-            ? { notes: `Llegada muy tarde: ${minutesLate} min tarde - Dispositivo: ${deviceCode || "N/A"}` }
-            : {}),
-        },
+        data: readerAttendanceData,
         select: { id: true, type: true, status: true, date: true, time: true, eventId: true, notes: true },
       });
 
@@ -806,6 +942,10 @@ export async function processBiometricIngest(params: BiometricIngestParams): Pro
 
     if ("blockedByNonWorkingDay" in created) {
       return { ok: false, reason: "NON_WORKING_DAY", punchId: created.punchId };
+    }
+
+    if ("replacedManualMark" in created && created.replacedManualMark) {
+      auditManualMarkReplaced(created.replacedManualMark);
     }
 
     if ("blockedByLicense" in created) {

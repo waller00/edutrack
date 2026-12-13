@@ -3,6 +3,7 @@ import { DateTime } from "luxon";
 import {
   attlogStatusToPunchType,
   buildIclockOptionsAllResponse,
+  MAX_ATTLOG_AGE_MS,
   parseAttlogBody,
 } from "../integrations/zkteco/iclock-parser.js";
 import { prisma } from "../db/prisma.js";
@@ -17,7 +18,6 @@ import { isSourceAllowed } from "../lib/allowed-sources.js";
 const r = Router();
 const MAX_ATTLOG_RECORDS = 500;
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
-const MAX_ATTLOG_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const ICLOCK_FIELDS = [
   "event", "path", "method", "sn", "srcip", "table", "records",
   "processed", "rejected", "result", "reason", "pin", "hour", "options",

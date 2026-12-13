@@ -9,7 +9,7 @@ Documento de referencia del **conjunto de funcionalidades implementadas** en el 
 EduTrack es una **plataforma de gestión administrativa integral** orientada a instituciones educativas (liceos, colegios). Centraliza:
 
 - Identidad y acceso del **personal** (administradores, docentes/tutores, staff).
-- **Asistencia** del personal (manual, biométrica y automática vinculada a eventos/clases).
+- **Asistencia** del personal: la marca el reloj biométrico (vinculada a eventos/clases); si no tomó a alguien, Secretaría la carga a mano con motivo.
 - **Eventos y turnos** de trabajo o clase.
 - **Licencias médicas/laborales** e **incidencias** de asistencia.
 - Estructura **académica** por ciclo lectivo (cursos, materias, estudiantes administrativos).
@@ -63,7 +63,7 @@ Los permisos se expresan como `módulo.acción` con alcance **`own`** (solo lo p
 **Permisos por defecto del administrador (ejemplos):**
 
 - Usuarios: ver, crear, editar, seguridad (bloqueo, reset contraseña).
-- Asistencias: ver, editar, eliminar, registro biométrico.
+- Asistencia del personal: ver, corregir, eliminar y registrar a mano la marca que el reloj no tomó.
 - Eventos: ver, crear, editar, cancelar, eliminar.
 - Licencias: CRUD completo.
 - Analytics, reportes, exportaciones.
@@ -233,14 +233,28 @@ Registro **sin login obligatorio** del alumnado:
 **Pantalla:** "Asistencia del personal" (`/admin/attendance`)
 
 - Listado institucional con filtros: fechas, usuario, tipo (entrada/salida), estado, rol, ciclo lectivo.
-- Alta/edición/baja manual de registros (según permisos).
+- Edición y baja de registros (según permisos).
+- **Registrar marca** (Secretaría y Administración, `attendance.update` `all`): si el reloj no tomó a
+  un docente (se cortó la luz, no le leyó la huella), se carga su entrada o salida con la **hora
+  real** y un **motivo** obligatorio, desde el encabezado o desde la fila «Sin marca» de esa clase.
+  Es opcional: sin marca, la clase es ausencia. Sólo clases que existieron ese día, hasta 30 días
+  atrás (lo mismo que acepta el reloj), ni con licencia ni en feriado; un día con suplente, la marca
+  es del suplente. Antes de guardar dice cómo va a quedar («Tarde: 12 min después del inicio»).
+  Queda como **«Cargada a mano»**, con quién y por qué, en la tabla, en Mis asistencias del docente y
+  en la liquidación, y en la auditoría. **Si después llega la marca del reloj** para esa clase (estaba
+  sin conexión y la tenía guardada), vale la del reloj.
+- Una ausencia que no vino del reloj no pasa a «Presente» con «Editar»: se registra la marca, con su
+  hora y el motivo.
+- **Nadie marca su propia asistencia**: el docente y el funcionario sólo ven sus marcas.
 - Estados típicos: presente, tarde, ausente, salida anticipada, etc.
 - Vinculación opcional a **evento** del día.
 - Exportación a **Excel y PDF** (ver sección Reportes).
 
 ### 9.2 Vista personal
 
-- `/me/attendance`, `/teacher/attendance`, `/staff/attendance`: historial propio.
+- `/me/attendance`, `/teacher/attendance`, `/staff/attendance`: historial propio. No se marca desde
+  acá: la marca la pone el reloj y, si no la tomó, la carga Secretaría. Una marca cargada a mano
+  dice «Cargada a mano por …: motivo».
 - **Abre en el ciclo lectivo hasta hoy** (`GET /attendance/my-school-year`), no el 1 de enero; entre
   ciclos, en el año calendario.
 - **Cada número dice de cuántos sale:** asistencia («36 de 40 clases y turnos con entrada marcada»),

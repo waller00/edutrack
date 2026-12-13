@@ -6,7 +6,7 @@ import RoleGuard from '@/components/auth/RoleGuard'
 import AttendanceFilters from '@/components/admin/AttendanceFilters'
 import AttendanceExportMenu from '@/components/admin/AttendanceExportMenu'
 import { useOptionalAdminSchoolYear } from '@/contexts/AdminSchoolYearContext'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api/client'
 import { apiBaseUrl } from '@/lib/api/base-url'
 import {
@@ -26,6 +26,8 @@ import { formatDateInUruguay, formatTimeInUruguay, getTodayYmdInUruguay } from '
 import { getAdminFlashMessageClass } from '@/lib/admin/ui-helpers'
 import AdminIncidentsPanel from '@/components/admin/AdminIncidentsPanel'
 import AttendanceJustifyModal from '@/components/admin/AttendanceJustifyModal'
+import RegisterStaffMarkDialog, { type RegisterStaffMarkInitial } from '@/components/admin/attendance/RegisterStaffMarkDialog'
+import { isManualMark, presenceNeedsMark, type ManualMarkFields } from '@/lib/attendance/manual-mark'
 import PersonAttendanceDrawer from '@/components/admin/PersonAttendanceDrawer'
 import { withSchoolYear } from '@/lib/admin/school-year-query'
 import {
@@ -33,6 +35,7 @@ import {
   ChevronRight,
   AlertTriangle,
   ClipboardList,
+  Plus,
   RefreshCw,
   X,
   Trash2,
@@ -65,7 +68,7 @@ function isExpectedAbsence(attendance: Pick<AttendanceRecord, 'notes' | 'status'
   )
 }
 
-type AttendanceRecord = {
+type AttendanceRecord = ManualMarkFields & {
   id: string
   type: 'CHECK_IN' | 'CHECK_OUT' | 'INCIDENT'
   status:
@@ -95,6 +98,19 @@ type AttendanceRecord = {
     startTime?: string
     endTime?: string
   }
+  /** Vino del reloj. */
+  biometricPunch?: { id: string } | null
+}
+
+/** Lo que se puede hacer con una marca: corregirla o, si falta, cargarla a mano (Secretaría). */
+type MarkActions = {
+  edit: (attendance: AttendanceRecord) => void
+  register: (attendance: AttendanceRecord) => void
+}
+
+/** Una clase sin entrada calculada como ausencia: Secretaría puede cargar la marca que el reloj no tomó. */
+function canRegisterMark(attendance: AttendanceRecord): boolean {
+  return isVirtualAbsenceRow(attendance) && attendance.type === 'CHECK_IN' && attendance.event?.type === 'CLASE'
 }
 
 type AttendanceStats = {
@@ -330,7 +346,7 @@ function getSelectableIdsForRows(rows: AttendancePairRow[]): string[] {
 function renderAttendanceMark(
   attendance: DisplayAttendanceRecord | undefined,
   fallback: string,
-  onEdit: ((attendance: AttendanceRecord) => void) | undefined,
+  actions: MarkActions | undefined,
   /** La hora planificada de la marca que falta (fin del turno o de la clase si falta la salida). */
   planned?: string | null,
 ) {
@@ -356,9 +372,22 @@ function renderAttendanceMark(
       <span className={`inline-flex px-2 py-1 rounded-full text-xs font-medium ${getAdminAttendanceStatusStyle(attendance.status)}`}>
         {getAttendanceRowStatusLabel(attendance)}
       </span>
-      {isDerivedAttendanceRow(attendance) || !onEdit ? null : (
-        <div>
-          <button type="button" onClick={() => onEdit(attendance)} className="rounded text-xs font-medium text-emerald-700 hover:underline">
+      {isManualMark(attendance) && (
+        <div className="space-y-0.5">
+          <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
+            Cargada a mano
+          </span>
+          {attendance.manualRecordedBy?.name && <div className="text-xs text-slate-500">por {attendance.manualRecordedBy.name}</div>}
+        </div>
+      )}
+      {isDerivedAttendanceRow(attendance) || !actions ? null : (
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
+          {canRegisterMark(attendance) && (
+            <button type="button" onClick={() => actions.register(attendance)} className="rounded text-xs font-medium text-emerald-700 hover:underline">
+              Registrar marca
+            </button>
+          )}
+          <button type="button" onClick={() => actions.edit(attendance)} className="rounded text-xs font-medium text-emerald-700 hover:underline">
             Editar
           </button>
         </div>
@@ -472,7 +501,7 @@ function renderAttendancesTable(
   onToggleSelect: (id: string) => void,
   expandedRowKeys: string[],
   onToggleExpandedRow: (key: string) => void,
-  onEdit: ((attendance: AttendanceRecord) => void) | undefined,
+  onEdit: MarkActions | undefined,
   allSelected: boolean,
   onUserClick: (user: AttendanceRecord['user']) => void,
   canSelect: boolean,
@@ -567,7 +596,7 @@ function renderAttendancesTable(
 
 function renderAttendanceCards(
   attendances: AttendanceRecord[],
-  onEdit: ((attendance: AttendanceRecord) => void) | undefined,
+  onEdit: MarkActions | undefined,
   onUserClick: (user: AttendanceRecord['user']) => void,
   selection?: { ids: string[]; onToggle: (id: string) => void },
 ) {
@@ -664,6 +693,8 @@ function AdminAttendanceContent() {
   const [deletingSelected, setDeletingSelected] = useState(false)
   const [activeTab, setActiveTab] = useState<'attendance' | 'incidents'>('attendance')
   const [justifyTarget, setJustifyTarget] = useState<AttendanceRecord | null>(null)
+  // Carga a mano de una marca que el reloj no tomó: `{}` desde el encabezado, precargada desde una fila.
+  const [registerTarget, setRegisterTarget] = useState<RegisterStaffMarkInitial | null>(null)
   const [personDrawer, setPersonDrawer] = useState<{ userId: string; name: string } | null>(null)
   const [showLegend, setShowLegend] = useState(false)
 
@@ -852,6 +883,22 @@ function AdminAttendanceContent() {
       setMessage(`❌ Error: ${error.message || 'Error al preparar la ausencia para edición'}`)
     }
   }
+
+  function openRegisterMark(attendance: AttendanceRecord) {
+    setRegisterTarget({
+      userId: attendance.user.id,
+      date: attendance.date.slice(0, 10),
+      eventId: attendance.event?.id,
+      type: attendance.type === 'CHECK_OUT' ? 'CHECK_OUT' : 'CHECK_IN',
+    })
+  }
+
+  const markActions: MarkActions = { edit: openAttendanceEditor, register: openRegisterMark }
+  const closeRegisterMark = useCallback(() => setRegisterTarget(null), [])
+  const registerPeople = useMemo(
+    () => [...users].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((user) => ({ id: user.id, name: user.name })),
+    [users],
+  )
 
   async function deleteSelectedAttendances() {
     if (selectedAttendanceIds.length === 0) return
@@ -1093,6 +1140,17 @@ function AdminAttendanceContent() {
           id="staff-attendance"
           actions={
             <>
+              {canUpdate && activeTab === 'attendance' && (
+                <button
+                  type="button"
+                  data-tour="staff-attendance.register"
+                  onClick={() => setRegisterTarget({})}
+                  className="btn-secondary inline-flex items-center gap-2 text-sm"
+                >
+                  <Plus className="h-4 w-4" aria-hidden />
+                  Registrar marca
+                </button>
+              )}
               {canExport && activeTab === 'attendance' && <AttendanceExportMenu pending={!!(reportExporting || novedadesExporting)} onAttendance={exportReport} onPayroll={exportNovedades} />}
             </>
           }
@@ -1277,7 +1335,7 @@ function AdminAttendanceContent() {
                   toggleAttendanceSelection,
                   expandedAttendanceRows,
                   toggleExpandedAttendanceRow,
-                  canUpdate ? openAttendanceEditor : undefined,
+                  canUpdate ? markActions : undefined,
                   (() => {
                     const selectableIds = getSelectableIdsForRows(buildAttendancePairRows(attendances))
                     return selectableIds.length > 0 && selectableIds.every((id) => selectedAttendanceIds.includes(id))
@@ -1285,7 +1343,7 @@ function AdminAttendanceContent() {
                   openPersonDrawer,
                   canDelete,
                 )}
-                {renderAttendanceCards(attendances, canUpdate ? openAttendanceEditor : undefined, openPersonDrawer, canDelete ? { ids: selectedAttendanceIds, onToggle: toggleAttendanceSelection } : undefined)}
+                {renderAttendanceCards(attendances, canUpdate ? markActions : undefined, openPersonDrawer, canDelete ? { ids: selectedAttendanceIds, onToggle: toggleAttendanceSelection } : undefined)}
               </>
             )}
 
@@ -1329,6 +1387,20 @@ function AdminAttendanceContent() {
           />
         ) : null}
 
+        {canUpdate && registerTarget ? (
+          <RegisterStaffMarkDialog
+            people={registerPeople}
+            initial={registerTarget}
+            onClose={closeRegisterMark}
+            onSaved={(text) => {
+              setRegisterTarget(null)
+              setMessage(text)
+              void loadAttendances()
+              void loadStats()
+            }}
+          />
+        ) : null}
+
         {/* Modal de edición */}
         {canUpdate && editing && (
           <div className="responsive-modal">
@@ -1336,6 +1408,29 @@ function AdminAttendanceContent() {
               <h3 className="text-lg font-semibold mb-4">Editar Asistencia</h3>
               
               <div className="space-y-4">
+                {isManualMark(editing) && (
+                  <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                    Cargada a mano{editing.manualRecordedBy?.name ? ` por ${editing.manualRecordedBy.name}` : ''}
+                    {editing.manualReason ? `: ${editing.manualReason}` : ''}. Si llega la marca del reloj, vale la del reloj.
+                  </p>
+                )}
+                {presenceNeedsMark(editing) && (
+                  <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+                    <p>¿Estuvo? Registrá la marca con su hora y el motivo.</p>
+                    {editing.event?.type === 'CLASE' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openRegisterMark(editing)
+                          setEditing(null)
+                        }}
+                        className="mt-1 text-sm font-medium text-emerald-700 hover:underline"
+                      >
+                        Registrar marca
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div>
                   <label htmlFor="edit-attendance-estado" className="block text-sm font-medium text-gray-700 mb-1">Estado</label>
                   <select
@@ -1346,8 +1441,13 @@ function AdminAttendanceContent() {
                   >
                     {editing.type === 'CHECK_IN' ? (
                       <>
-                        <option value="PRESENT">Presente</option>
-                        <option value="LATE">Tarde</option>
+                        {/* Una ausencia que no vino del reloj pasa a presente sólo cargando la marca, con su hora. */}
+                        {!presenceNeedsMark(editing) && (
+                          <>
+                            <option value="PRESENT">Presente</option>
+                            <option value="LATE">Tarde</option>
+                          </>
+                        )}
                         <option value="ABSENT_NOT_JUSTIFIED">Ausente (No Justificada)</option>
                         <option value="ABSENT_JUSTIFIED">Ausente (Justificada)</option>
                             <option value="SUBSTITUTED">Suplida (ausencia cubierta)</option>

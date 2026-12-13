@@ -121,6 +121,8 @@ type AttendanceTimelineApiItem = {
   event?: { id: string; title: string } | null
   /** Pase de lista de los alumnos en esa clase. */
   rollCall?: DayRollCall | null
+  /** Entrada o salida que cargó Secretaría porque el reloj no la tomó: no es "por huella". */
+  manual?: boolean
 }
 
 type AttendanceTimelineResponse = {
@@ -505,8 +507,8 @@ function humanTimelineTitle(item: AttendanceTimelineApiItem) {
   const teacher = timelineTeacherName(item)
   const className = timelineClassName(item)
 
-  if (item.type === 'BIOMETRIC_ENTRY') return `${teacher} registró entrada por huella`
-  if (item.type === 'BIOMETRIC_EXIT') return `${teacher} registró salida por huella`
+  if (item.type === 'BIOMETRIC_ENTRY') return item.manual ? `${teacher}: entrada cargada a mano` : `${teacher} registró entrada por huella`
+  if (item.type === 'BIOMETRIC_EXIT') return item.manual ? `${teacher}: salida cargada a mano` : `${teacher} registró salida por huella`
   if (item.type === 'LATE_ARRIVAL') return `${teacher} llegó tarde a ${className}`
   if (item.type === 'PENDING_ABSENCE') return `Falta del docente sin justificar: ${className}`
   if (item.type === 'EARLY_EXIT') return `${teacher} registró retiro anticipado`

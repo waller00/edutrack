@@ -413,7 +413,8 @@ app.<span class="tok-f">get</span>(<span class="tok-s">"/health"</span>, ...)   
       <div class="table-wrap"><table>
         <thead><tr><th>Método</th><th>Ruta</th><th>Descripción</th></tr></thead>
         <tbody>
-          <tr><td><span class="badge post">POST</span></td><td><code>/register</code></td><td>Registra una marca (CHECK_IN/CHECK_OUT) manual</td></tr>
+          <tr><td><span class="badge get">GET</span></td><td><code>/manual-mark/options</code></td><td>Clases de una persona un día, con sus marcas y si admiten carga a mano (Secretaría)</td></tr>
+          <tr><td><span class="badge post">POST</span></td><td><code>/manual-mark</code></td><td>Secretaría carga la marca que el reloj no tomó: hora real y motivo, auditada. Nadie marca su propia asistencia</td></tr>
           <tr><td><span class="badge get">GET</span></td><td><code>/my-attendances</code></td><td>Asistencias del usuario autenticado</td></tr>
           <tr><td><span class="badge get">GET</span></td><td><code>/all</code></td><td>Listado admin (segmentado por ciclo)</td></tr>
           <tr><td><span class="badge get">GET</span></td><td><code>/summary</code> · <code>/stats</code></td><td>Resumen y estadísticas</td></tr>
@@ -981,9 +982,9 @@ app.<span class="tok-f">get</span>(<span class="tok-s">"/health"</span>, ...)   
       </div>
 
       <ol class="steps">
-        <li><h4>Se recibe la marca</h4><p><code>POST /attendance/register</code> (manual) o ingesta biométrica. Con <code>type</code> (CHECK_IN/CHECK_OUT) y hora real. El horario se normaliza a la zona institucional con <code>config/app-timezone.ts</code> (<code>uruguayWallToUtc</code>, <code>parseEventTimeToUruguayHhMm</code>).</p></li>
+        <li><h4>Se recibe la marca</h4><p>Ingesta biométrica o, si el reloj no la tomó, carga de Secretaría (<code>POST /attendance/manual-mark</code>, con motivo; si después llega la del reloj, vale la del reloj). Con <code>type</code> (CHECK_IN/CHECK_OUT) y hora real. El horario se normaliza a la zona institucional con <code>config/app-timezone.ts</code> (<code>uruguayWallToUtc</code>, <code>parseEventTimeToUruguayHhMm</code>).</p></li>
         <li><h4>¿Hay licencia aprobada que cubra el horario?</h4><p><code>findApprovedLicenseCoveringEventTime()</code> (<code>medicalLeaveReconciliation.ts</code>) usa <code>licenseCoversInstant()</code>. Si cubre → estado <code>ABSENT_JUSTIFIED</code>.</p></li>
-        <li><h4>Se compara contra el horario del evento</h4><p><code>getAttendanceStatus()</code> (<code>attendance/attendance-logic.ts</code>): <strong>CHECK_IN</strong> → <code>minutesLate &gt; lateTolerance</code> ⇒ <code>LATE</code>, si no <code>PRESENT</code>. <strong>CHECK_OUT</strong> → <code>minutesEarly &gt; earlyExitTolerance</code> ⇒ <code>EARLY_EXIT</code>, si no <code>EXIT</code>. Duplicados: <code>getDuplicateAttendanceMessage()</code>.</p></li>
+        <li><h4>Se compara contra el horario del evento</h4><p><code>getAttendanceStatus()</code> (<code>attendance/attendance-logic.ts</code>): <strong>CHECK_IN</strong> → <code>minutesLate &gt; lateTolerance</code> ⇒ <code>LATE</code>, si no <code>PRESENT</code>. <strong>CHECK_OUT</strong> → <code>minutesEarly &gt; earlyExitTolerance</code> ⇒ <code>EARLY_EXIT</code>, si no <code>EXIT</code>. Duplicados: una marca por evento, tipo y día.</p></li>
         <li><h4>Persistencia con ciclo lectivo</h4><p><code>attendance-school-year.ts</code> (<code>attachResolvedSchoolYearToAttendanceWhere</code>) fija <code>schoolYearId</code> (del evento o el ciclo activo vía <code>getActiveSchoolYearId()</code>) para segmentar el listado admin.</p></li>
         <li><h4>Incidencias &amp; justificación</h4><p><code>scanAndCreateTeacherNoShowIncidents()</code> y <code>resolveNoShowIncidentIfAny()</code> (<code>attendance-incidents.ts</code>) generan/cierran <code>AttendanceIncident</code>. Un admin justifica con <code>justifyAttendance()</code> (<code>attendance-justifications.ts</code>) — lanza <code>AttendanceJustificationError</code> si es inválido — cambiando <code>previousStatus → newStatus</code> y registrando <code>recordAuditEvent()</code>.</p></li>
       </ol>

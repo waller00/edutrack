@@ -9,6 +9,12 @@ export type ParsedAttlogLine = {
   rawLine: string;
 };
 
+/**
+ * Lo más viejo que se acepta de una marca del reloj: 30 días. La carga a mano de Secretaría usa el
+ * mismo límite (`services/attendance/manual-mark.ts`): lo que el reloj ya no aceptaría, tampoco.
+ */
+export const MAX_ATTLOG_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
 const TIMESTAMP_FORMAT = "yyyy-LL-dd HH:mm:ss";
 
 export function parseAttlogBody(body: string, timezone: string): ParsedAttlogLine[] {

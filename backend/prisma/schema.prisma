@@ -65,6 +65,10 @@ enum AuditAction {
   ATTENDANCE_MANUAL_UPDATED
   ATTENDANCE_JUSTIFIED
   ATTENDANCE_INCIDENT_RESOLVED
+  /// Secretaría o Administración cargó a mano la marca de alguien del personal, con su motivo.
+  ATTENDANCE_MANUAL_RECORDED
+  /// La marca del reloj llegó después y reemplazó a la cargada a mano.
+  ATTENDANCE_MANUAL_REPLACED_BY_READER
   SUBSTITUTION_CREATED
   MOODLE_GRADES_PUSHED
   // Se conserva para poder leer auditorías históricas del módulo retirado.
@@ -161,6 +165,7 @@ model User {
   biometricPunches                       BiometricPunch[]
   attendanceIncidents                    AttendanceIncident[]
   attendanceJustificationsCreated        AttendanceJustification[]        @relation("AttendanceJustificationCreatedBy")
+  attendancesRecordedManually            Attendance[]                     @relation("AttendanceManualRecordedBy")
   studentRollCallsTaken                  StudentAttendanceSession[]       @relation("StudentAttendanceSessionTakenBy")
   studentRollCallsLocked                 StudentAttendanceSession[]       @relation("StudentAttendanceSessionLockedBy")
   studentAttendanceEntries               StudentAttendanceEntry[]         @relation("StudentAttendanceEntryMarkedBy")
@@ -584,6 +589,13 @@ model Attendance {
   biometricPunch BiometricPunch?
   incidents      AttendanceIncident[]
   justifications AttendanceJustification[]
+  /// Marca que el reloj no tomó y cargó a mano Secretaría o Administración (`POST /attendance/manual-mark`):
+  /// cuándo, quién y por qué. Nadie carga su propia marca. Si después llega la del reloj para ese turno,
+  /// la reemplaza y estos campos vuelven a nulo (queda la auditoría).
+  manualRecordedAt   DateTime?
+  manualRecordedById String?
+  manualRecordedBy   User?     @relation("AttendanceManualRecordedBy", fields: [manualRecordedById], references: [id], onDelete: SetNull)
+  manualReason       String?   @db.Text
   createdAt      DateTime                  @default(now())
   updatedAt      DateTime                  @updatedAt
 

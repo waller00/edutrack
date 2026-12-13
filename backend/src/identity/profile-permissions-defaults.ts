@@ -301,7 +301,7 @@ export const ENFORCED_PROFILE_PERMISSION_SCOPES: Partial<Record<BuiltinProfileRo
  * Módulos de permisos renombrados para que digan de quién son. "Asistencias" era la del personal y
  * "Pase de lista" incluía justificar faltas de estudiantes: en Roles / Perfiles se confundían igual
  * que en el menú. El arranque renombra también los permisos viejos que ya no están en la matriz
- * (por ejemplo `attendance.create`), que si no quedarían solos bajo el nombre anterior.
+ * que si no quedarían solos bajo el nombre anterior.
  */
 export const RENAMED_PERMISSION_MODULES: Readonly<Record<string, string>> = {
   Asistencias: 'Asistencia del personal',
@@ -334,8 +334,8 @@ const TEACHER_CATALOG_PERMISSION_IDS = ['courses.read'] as const
  */
 export const REMOVED_PROFILE_PERMISSION_IDS: Record<BuiltinProfileRole, Set<string>> = {
   ADMIN: new Set(),
-  TEACHER: new Set(['attendance.create', 'events.create', 'events.update', 'licenses.create', ...TEACHER_CATALOG_PERMISSION_IDS]),
-  STAFF: new Set(['attendance.create', 'licenses.create', ...STAFF_ACADEMIC_PERMISSION_IDS]),
+  TEACHER: new Set(['events.create', 'events.update', 'licenses.create', ...TEACHER_CATALOG_PERMISSION_IDS]),
+  STAFF: new Set(['licenses.create', ...STAFF_ACADEMIC_PERMISSION_IDS]),
   ADSCRIPTO: new Set(),
   DIRECCION: new Set(),
   SECRETARIA: new Set(),
@@ -382,8 +382,12 @@ export const REVOKED_PROFILE_PERMISSION_IDS: Partial<Record<BuiltinProfileRole, 
 /**
  * Permisos que ninguna ruta consulta. No se ofrecen en Roles / Perfiles (prenderlos no hacía
  * nada) y el arranque los apaga en todos los perfiles.
+ *
+ * `attendance.create` era marcar la propia asistencia a mano (`POST /attendance/register`). Nadie
+ * marca su propia asistencia: la pone el reloj y, si no la tomó, la carga Secretaría
+ * (`POST /attendance/manual-mark`, con `attendance.update` `all`). No volver a darlo (13/12/2026).
  */
-export const RETIRED_PERMISSION_CODES: readonly string[] = ['licenses.approve', 'attendance.biometric']
+export const RETIRED_PERMISSION_CODES: readonly string[] = ['licenses.approve', 'attendance.biometric', 'attendance.create']
 
 /** Un permiso que el sistema fija en un perfil: Roles / Perfiles lo muestra y no deja cambiarlo. */
 export type PermissionLock = { enabled: boolean; scope: 'own' | 'all' | null; reason: string }

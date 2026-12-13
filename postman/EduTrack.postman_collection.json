@@ -3135,7 +3135,37 @@
       "description": "Registro y conciliación de asistencia.\n\nOjo con el modelo: **las faltas no son filas**. Una ausencia se deriva comparando la designación planificada contra las marcas existentes,\ny solo se materializa como fila cuando alguien la justifica o la marca explícitamente. Por eso `status=ABSENCES` en los filtros es un\ncentinela que agrupa ABSENT_NOT_JUSTIFIED + ABSENT_JUSTIFIED + SUBSTITUTED.",
       "item": [
         {
-          "name": "Registrar marca manual",
+          "name": "Clases para cargar una marca (Secretaría)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/manual-mark/options?userId={{userId}}&date={{ymd}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "manual-mark",
+                "options"
+              ],
+              "query": [
+                {
+                  "key": "userId",
+                  "value": "{{userId}}"
+                },
+                {
+                  "key": "date",
+                  "value": "{{ymd}}"
+                }
+              ]
+            },
+            "description": "Clases de esa persona ese día, con sus marcas (reloj, cargada a mano) y si admiten carga. Sólo Secretaría y Administración (attendance.update all). Días: de hace 30 días a hoy."
+          },
+          "response": []
+        },
+        {
+          "name": "Registrar marca a mano (Secretaría)",
           "request": {
             "method": "POST",
             "header": [
@@ -3145,19 +3175,19 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/attendance/register",
+              "raw": "{{baseUrl}}/attendance/manual-mark",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "attendance",
-                "register"
+                "manual-mark"
               ]
             },
-            "description": "date y time en ISO/UTC. eventId es obligatorio.",
+            "description": "Carga la marca que el reloj no tomó: día y hora en Uruguay, y motivo obligatorio. Sólo Secretaría y Administración (attendance.update all); nadie marca su propia asistencia. Queda auditada y como «Cargada a mano»; si después llega la marca del reloj, vale la del reloj.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"type\": \"CHECK_IN\",\n  \"date\": \"2026-08-03T00:00:00.000Z\",\n  \"time\": \"2026-08-03T11:05:00.000Z\",\n  \"eventId\": \"{{eventId}}\",\n  \"notes\": \"Registro manual por falla del lector\"\n}",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"eventId\": \"{{eventId}}\",\n  \"date\": \"{{ymd}}\",\n  \"type\": \"CHECK_IN\",\n  \"time\": \"08:05\",\n  \"reason\": \"El reloj estaba sin luz; firmó la planilla en Secretaría\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

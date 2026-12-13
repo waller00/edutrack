@@ -157,6 +157,20 @@ describe('Home page', () => {
             event: null,
           },
           {
+            // Cargada por Secretaría porque el reloj no la tomó: no es "por huella".
+            id: 'attendance:in-2',
+            time: '07:50',
+            type: 'BIOMETRIC_ENTRY',
+            status: 'REGISTERED',
+            statusLabel: 'Registrado',
+            title: 'Laura Pérez: entrada cargada a mano',
+            detail: 'Historia 2°B',
+            manual: true,
+            teacher: { id: 'u2', name: 'Laura Pérez', email: 'l@e.com' },
+            group: null,
+            event: null,
+          },
+          {
             id: 'class:ev-1_2026-05-24',
             time: '08:00',
             type: 'CLASS_ATTENDANCE',
@@ -226,6 +240,8 @@ describe('Home page', () => {
         'Jorge Daniel Marrero Peiran registró entrada por huella',
       ),
     ).toBeInTheDocument()
+    expect(screen.getByText('Laura Pérez: entrada cargada a mano')).toBeInTheDocument()
+    expect(screen.queryByText('Laura Pérez registró entrada por huella')).not.toBeInTheDocument()
     expect(
       screen.getAllByText(
         'Falta del docente sin justificar: Historia 2°B',

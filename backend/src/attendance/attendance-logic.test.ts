@@ -1,17 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
-  getDuplicateAttendanceMessage,
   getAttendanceStatus,
   getBiometricStatus,
   buildBiometricAttendancePayload,
 } from "./attendance-logic.js";
-
-describe("getDuplicateAttendanceMessage", () => {
-  it("distingue entrada y salida", () => {
-    expect(getDuplicateAttendanceMessage("CHECK_IN")).toContain("entrada");
-    expect(getDuplicateAttendanceMessage("CHECK_OUT")).toContain("salida");
-  });
-});
 
 describe("getAttendanceStatus", () => {
   const t = (iso: string) => new Date(iso);

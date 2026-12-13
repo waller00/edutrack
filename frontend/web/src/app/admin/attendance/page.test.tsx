@@ -585,6 +585,121 @@ it('un perfil que solo lee asistencias no ve exportación, edición ni eliminaci
   mockedApi.mockImplementation(async (url) => url.includes('attendance/all') ? { total: 1, data: [{ id: 'a1', type: 'CHECK_IN', status: 'PRESENT', date: '2026-10-09', time: '2026-10-09T12:00:00Z', user: { id: 'u1', name: 'Ana', email: 'ana@example.com', role: 'TEACHER' } }] } as never : { data: [] } as never)
   render(<AdminAttendance />)
   await screen.findAllByText('Ana')
-  expect(screen.queryByRole('button', { name: /Exportar|Editar|Eliminar seleccionadas/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Exportar|Editar|Eliminar seleccionadas|Registrar marca/ })).not.toBeInTheDocument()
   expect(screen.queryByRole('checkbox', { name: /Seleccionar.*asistencia/ })).not.toBeInTheDocument()
+})
+
+describe('carga a mano de marcas (Secretaría)', () => {
+  const absence = {
+    id: 'absence:ev1_2026-05-20',
+    type: 'CHECK_IN' as const,
+    status: 'ABSENT_NOT_JUSTIFIED' as const,
+    date: '2026-05-20',
+    time: '2026-05-20T18:00:00.000Z',
+    notes: 'Ausencia pendiente: no se registró asistencia para este evento vencido',
+    user: { id: '00000000-0000-4000-8000-000000000011', name: 'Jorge', email: 'j@b.com', role: 'TEACHER' },
+    event: {
+      id: '00000000-0000-4000-8000-0000000000e1',
+      title: 'Ingles Tercero C',
+      type: 'CLASE',
+      startTime: '2026-05-20T18:00:00.000Z',
+      endTime: '2026-05-20T19:00:00.000Z',
+    },
+  }
+  const STATS = { totalAttendances: 1, presentCount: 0, absentCount: 1, lateCount: 0, medicalLeaveCount: 0, attendanceRate: 0, lateRate: 0, absenceRate: 100 }
+
+  function respond(rows: unknown[], extra?: (url: string, init?: RequestInit) => unknown) {
+    mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
+      const fromExtra = extra?.(String(url), init)
+      if (fromExtra !== undefined) return fromExtra as never
+      if (String(url).includes('attendance/all')) return { total: rows.length, page: 1, pageSize: 20, data: rows } as never
+      if (String(url).includes('admin/users')) return { data: [{ id: absence.user.id, name: 'Jorge', email: 'j@b.com', role: 'TEACHER' }] } as never
+      if (String(url).includes('attendance/stats')) return STATS as never
+      return {} as never
+    })
+  }
+
+  beforeEach(() => {
+    mockedApi.mockReset()
+    vi.mocked(useOptionalAuth).mockReturnValue({
+      me: { role: 'SECRETARIA', permissions: [{ id: 'attendance.read', scope: 'all' }, { id: 'attendance.update', scope: 'all' }] },
+      loading: false,
+      error: false,
+      refresh: vi.fn(),
+    } as never)
+    schoolYearContextMock.current = null
+  })
+
+  it('una clase sin entrada ofrece cargar la marca, precargada con persona, día y clase', async () => {
+    respond([absence], (url) =>
+      url.startsWith('/attendance/manual-mark/options')
+        ? { date: '2026-05-20', earliestDate: '2026-04-20', latestDate: '2026-05-20', lateToleranceMinutes: 5, earlyExitToleranceMinutes: 5, classes: [] }
+        : undefined,
+    )
+    render(<AdminAttendance />)
+    await screen.findAllByText('Ingles Tercero C')
+
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Registrar marca' }))
+
+    expect(await screen.findByRole('dialog', { name: 'Registrar marca' })).toBeInTheDocument()
+    await waitFor(() =>
+      expect(mockedApi).toHaveBeenCalledWith(`/attendance/manual-mark/options?userId=${absence.user.id}&date=2026-05-20`),
+    )
+    // No se materializa la ausencia para cargar la marca.
+    expect(mockedApi).not.toHaveBeenCalledWith('/attendance/materialize-absence', expect.anything())
+  })
+
+  it('el encabezado ofrece «Registrar marca» a quien controla al personal', async () => {
+    respond([])
+    render(<AdminAttendance />)
+    await screen.findByRole('heading', { name: 'Asistencia del personal' })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar marca' }))
+    expect(await screen.findByRole('dialog', { name: 'Registrar marca' })).toBeInTheDocument()
+  })
+
+  it('una marca cargada a mano lleva su etiqueta y quién la cargó', async () => {
+    respond([
+      {
+        id: 'manual-1',
+        type: 'CHECK_IN',
+        status: 'LATE',
+        date: '2026-05-20',
+        time: '2026-05-20T18:12:00.000Z',
+        notes: 'Cargada a mano: Corte de luz',
+        manualRecordedAt: '2026-05-20T21:00:00.000Z',
+        manualReason: 'Corte de luz',
+        manualRecordedBy: { id: 'sec-1', name: 'Ana Secretaria' },
+        user: absence.user,
+        event: absence.event,
+      },
+    ])
+    render(<AdminAttendance />)
+    await screen.findAllByText('Ingles Tercero C')
+    const row = screen.getAllByRole('row').find((r) => r.textContent?.includes('Jorge'))
+    expect(row?.textContent).toMatch(/Cargada a mano/)
+    expect(row?.textContent).toMatch(/por Ana Secretaria/)
+  })
+
+  it('el editor de una ausencia sin marca del reloj no ofrece Presente: se carga la marca', async () => {
+    respond([{ ...absence, id: 'att-abs-1' }], (url) =>
+      url.startsWith('/attendance/manual-mark/options')
+        ? { date: '2026-05-20', earliestDate: '2026-04-20', latestDate: '2026-05-20', lateToleranceMinutes: 5, earlyExitToleranceMinutes: 5, classes: [] }
+        : undefined,
+    )
+    render(<AdminAttendance />)
+    await screen.findAllByText('Ingles Tercero C')
+
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Editar' }))
+
+    const editor = (await screen.findByText('Editar Asistencia')).closest('.responsive-modal-panel') as HTMLElement
+    const offered = within(within(editor).getByLabelText('Estado')).getAllByRole('option').map((option) => option.textContent)
+    expect(offered).not.toContain('Presente')
+    expect(offered).not.toContain('Tarde')
+    expect(within(editor).getByText('¿Estuvo? Registrá la marca con su hora y el motivo.')).toBeInTheDocument()
+
+    // Desde ahí mismo se abre la carga, con la clase de esa ausencia.
+    fireEvent.click(within(editor).getByRole('button', { name: 'Registrar marca' }))
+    expect(await screen.findByRole('dialog', { name: 'Registrar marca' })).toBeInTheDocument()
+    expect(screen.queryByText('Editar Asistencia')).not.toBeInTheDocument()
+  })
 })

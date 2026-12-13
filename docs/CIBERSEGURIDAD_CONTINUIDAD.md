@@ -261,7 +261,12 @@ Si una integracion externa falla, EduTrack deberia mantener el mayor nivel de op
 
 - Si Brevo/SMTP falla: mantener notificaciones in-app y registrar error de envio.
 - Si Web Push falla: no bloquear operaciones principales.
-- Si la terminal biometrica falla: permitir carga administrativa de asistencia con auditoria.
+- Si la terminal biometrica falla: Secretaria o Administracion cargan, si quieren, la marca de cada
+  docente en Asistencia del personal -> "Registrar marca" (`POST /attendance/manual-mark`), con la hora
+  real y un motivo obligatorio. Queda auditada (`ATTENDANCE_MANUAL_RECORDED`) y como "Cargada a mano"
+  a la vista del docente y en la liquidacion. Si el reloj tenia las marcas guardadas y las manda al
+  volver (hasta 30 dias), vale la del reloj. Nadie marca su propia asistencia: sin marca, la clase
+  es ausencia.
 
 ## Gestion de incidentes
 

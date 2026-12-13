@@ -4,30 +4,18 @@ import { DateTime } from 'luxon';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
 import { authGuard, requirePermission, userPermissionScope } from '../middlewares/auth.js';
-import {
-  getDuplicateAttendanceMessage,
-  getAttendanceStatus,
-} from '../attendance/attendance-logic.js';
 import { findApprovedLicenseCoveringEventTime } from '../services/medicalLeaveReconciliation.js';
 import { attachRoleCode, selectOrgRoleCode } from '../identity/user-role-prisma.js';
 import { attachResolvedSchoolYearToAttendanceWhere } from '../attendance/attendance-school-year.js';
 import { getActiveSchoolYear, resolveSchoolYearIdForList } from '../services/school-year-service.js';
 import { schoolYearDays } from '../services/medical-leave-dates.js';
 import { findNonWorkingDayForInstant } from '../services/non-working-days.js';
-import { getAttendanceOperationalSettings } from '../config/system-settings.js';
-import { earlyEntryWindowMinutes } from '../services/attendance/coverage-spans.js';
-import {
-  classifyOccurrence,
-  isOccurrenceOk,
-  type OccurrenceErrorCode,
-} from '../services/student-attendance/occurrence.js';
 import {
   getAppTimezone,
   isYmdDateString,
   uruguayStartOfDayFromInstant,
   uruguayWallToUtc,
   uruguayYmdEndOfDayToUtc,
-  uruguayYmdOfInstant,
 } from '../config/app-timezone.js';
 import { justifyAttendance } from '../services/attendance-justifications.js';
 import { recordAuditEventNow } from '../services/audit-log.js';
@@ -36,6 +24,15 @@ import { getPlannedInstances } from '../services/analytics/planInstances.js';
 import { resolveAttendanceAndJustification } from '../services/analytics/resolveInstances.js';
 import { buildPayrollAttendanceData } from '../services/analytics/exports/payrollAttendanceReport.js';
 import { shareInFlight } from '../lib/in-flight.js';
+import {
+  ManualMarkError,
+  MANUAL_MARK_REASON_MAX,
+  PRESENCE_NEEDS_MARK_MESSAGE,
+  loadManualMarkOptions,
+  manualMarkDateRange,
+  presenceNeedsMark,
+  recordManualMark,
+} from '../services/attendance/manual-mark.js';
 
 function mapAttendanceUser<T extends { user?: Parameters<typeof attachRoleCode>[0] }>(row: T) {
   if (!row.user) return row;
@@ -45,16 +42,6 @@ function mapAttendanceUser<T extends { user?: Parameters<typeof attachRoleCode>[
 const r = Router();
 
 // Esquemas de validación
-// El registro manual es siempre "ahora": la hora la pone el servidor. `date` se acepta sólo para
-// rechazar un día que no es hoy; `time` se ignora (queda por compatibilidad con clientes viejos).
-const attendanceSchema = z.object({
-  type: z.enum(['CHECK_IN', 'CHECK_OUT']),
-  date: z.string().datetime().optional(),
-  time: z.string().datetime().optional(),
-  notes: z.string().optional(),
-  eventId: z.string().uuid(),
-});
-
 const attendanceUpdateSchema = z.object({
   status: z.enum([
     'PRESENT',
@@ -80,6 +67,24 @@ const attendanceJustificationSchema = z.object({
   reason: z.string().min(1),
   notes: z.string().optional(),
   attachment: z.string().optional(),
+});
+
+const YMD_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Las clases de una persona un día, para cargarle una marca. */
+const manualMarkOptionsSchema = z.object({
+  userId: z.string().uuid(),
+  date: z.string().regex(YMD_PATTERN),
+});
+
+/** Secretaría carga la marca que el reloj no tomó: día y hora en Uruguay, y el motivo. */
+const manualMarkSchema = z.object({
+  userId: z.string().uuid(),
+  eventId: z.string().uuid(),
+  date: z.string().regex(YMD_PATTERN),
+  type: z.enum(['CHECK_IN', 'CHECK_OUT']),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  reason: z.string().trim().min(1).max(MANUAL_MARK_REASON_MAX),
 });
 
 const materializeAbsenceSchema = z.object({
@@ -114,11 +119,6 @@ function applyDateRangeFilter(where: any, startDate?: unknown, endDate?: unknown
   if (endDate) {
     where.date.lte = parseAttendanceRangeEnd(endDate)
   }
-}
-
-/** El día civil (Montevideo) del instante; terminarlo a las 23:59 UTC dejaba fuera las 21:00–23:59. */
-function attendanceDayRangeForInstant(at: Date) {
-  return { start: uruguayStartOfDayFromInstant(at), end: uruguayYmdEndOfDayToUtc(uruguayYmdOfInstant(at)) }
 }
 
 function buildAdminAttendanceWhere(query: Record<string, unknown>) {
@@ -296,7 +296,10 @@ async function feedPageRows(pageItems: AttendanceFeedItem[]) {
           },
           event: {
             select: { id: true, title: true, type: true, startTime: true, endTime: true }
-          }
+          },
+          manualRecordedBy: { select: { id: true, name: true } },
+          // Si vino del reloj: una ausencia sin marca del reloj no pasa a presente con «Editar».
+          biometricPunch: { select: { id: true } },
         },
       })
     : []
@@ -515,217 +518,6 @@ function buildVirtualAbsenceRows(query: Record<string, unknown>, attendanceWhere
   return shareInFlight(`virtual-absences:${key}`, () => computeVirtualAbsenceRows(query, attendanceWhere))
 }
 
-type ManualMarkRejection = { status: number; code: string; message: string }
-type ManualMarkSchedule = { startAt: Date; endAt: Date }
-
-const MANUAL_MARK_OCCURRENCE_MESSAGE: Partial<Record<OccurrenceErrorCode, string>> = {
-  NO_OCCURRENCE: 'Esta clase no se dicta hoy.',
-  OCCURRENCE_SUSPENDED: 'La clase está suspendida hoy.',
-  OUT_OF_EFFECTIVE_WINDOW: 'El horario de esta clase cambió: recargá la página.',
-}
-
-function isManualMarkRejection(value: ManualMarkSchedule | ManualMarkRejection): value is ManualMarkRejection {
-  return 'code' in value
-}
-
-/**
- * Horario de la clase de hoy del titular: la ocurrencia real del día, con sus reprogramaciones
- * y suspensiones (el `startTime` de una serie es la fecha-hora de su primer día, no la de hoy).
- */
-function titularScheduleOn(event: any, ymd: string): ManualMarkSchedule | ManualMarkRejection {
-  const occurrence = classifyOccurrence(event, ymd)
-  if (!isOccurrenceOk(occurrence)) {
-    return {
-      status: 409,
-      code: occurrence.code,
-      message: MANUAL_MARK_OCCURRENCE_MESSAGE[occurrence.code] ?? 'Esta clase no se dicta hoy.',
-    }
-  }
-  return { startAt: occurrence.startAt, endAt: occurrence.endAt }
-}
-
-function formatWallTime(instant: Date): string {
-  return DateTime.fromJSDate(instant).setZone(getAppTimezone()).toFormat('HH:mm')
-}
-
-/**
- * La marca manual vale en el momento en que se hace: abre con la misma anticipación que el
- * reloj biométrico acepta una entrada, y una entrada después del fin de la clase no se registra.
- */
-function manualMarkTimingRejection(params: {
-  type: 'CHECK_IN' | 'CHECK_OUT'
-  now: Date
-  schedule: ManualMarkSchedule
-  earlyMinutes: number
-}): ManualMarkRejection | null {
-  const opensAt = new Date(params.schedule.startAt.getTime() - params.earlyMinutes * 60_000)
-  if (params.now.getTime() < opensAt.getTime()) {
-    return {
-      status: 409,
-      code: 'ATTENDANCE_NOT_OPEN',
-      message: `La asistencia de esta clase se marca desde las ${formatWallTime(opensAt)}.`,
-    }
-  }
-  if (params.type === 'CHECK_IN' && params.now.getTime() > params.schedule.endAt.getTime()) {
-    return {
-      status: 409,
-      code: 'ATTENDANCE_CLASS_ENDED',
-      message: 'La clase ya terminó: la entrada no se puede marcar después. Pedí a administración que la corrija.',
-    }
-  }
-  return null
-}
-
-function sendManualMarkRejection(res: any, rejection: ManualMarkRejection) {
-  return res.status(rejection.status).json({ message: rejection.message, code: rejection.code })
-}
-
-// Registrar asistencia (CHECK_IN o CHECK_OUT) — alta de un registro propio, en el momento.
-r.post('/register', authGuard, requirePermission('attendance.create'), async (req, res) => {
-  try {
-    const user = req.user;
-    if (!user) return res.status(401).json({ message: 'No autorizado' });
-
-    const parsed = attendanceSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors });
-    }
-
-    const { type, date, notes, eventId } = parsed.data;
-
-    // La hora es la del servidor: marcar otro día o a otra hora alimentaría la liquidación con
-    // una presencia que nadie vio.
-    const now = new Date()
-    const todayYmd = uruguayYmdOfInstant(now)
-    if (date && uruguayYmdOfInstant(new Date(date)) !== todayYmd) {
-      return res.status(400).json({
-        message: 'La asistencia se marca en el momento: sólo se puede registrar para hoy.',
-        code: 'ATTENDANCE_ONLY_TODAY',
-      })
-    }
-
-    // Todos los campos: `classifyOccurrence` expande la serie con sus excepciones del día.
-    const event = await prisma.event.findUnique({
-      where: { id: eventId },
-      include: { childEvents: true },
-    });
-
-    if (!event) {
-      return res.status(404).json({ message: 'Evento no encontrado' });
-    }
-
-    if (event.type !== 'CLASE' || !event.startTime || !event.endTime || event.status === 'CANCELLED') {
-      return res.status(400).json({ message: 'No se puede generar asistencia para un horario inexistente o suspendido' });
-    }
-
-    const substitutionRows = await prisma.$queryRaw<{ id: string; startTime: Date; endTime: Date }[]>`
-      SELECT "id", "startTime", "endTime"
-      FROM "Substitution"
-      WHERE "eventId" = ${eventId}
-        AND "substituteUserId" = ${user.sub}
-        AND "date" = ${uruguayStartOfDayFromInstant(now)}
-      LIMIT 1
-    `;
-
-    // Verificar que el usuario esté asignado al evento o sea suplente oficial
-    if (event.assignedUserId !== user.sub && substitutionRows.length === 0) {
-      return res.status(403).json({ message: 'No estás asignado a este evento' });
-    }
-
-    // El suplente marca con el horario de su suplencia; el titular, con la ocurrencia de hoy.
-    const schedule =
-      event.assignedUserId === user.sub
-        ? titularScheduleOn(event, todayYmd)
-        : { startAt: substitutionRows[0].startTime, endAt: substitutionRows[0].endTime }
-    if (isManualMarkRejection(schedule)) return sendManualMarkRejection(res, schedule)
-    const evStart = schedule.startAt
-    // Una clase que cruza la medianoche termina al día siguiente.
-    const evEnd =
-      schedule.endAt.getTime() < evStart.getTime() ? new Date(schedule.endAt.getTime() + 86_400_000) : schedule.endAt
-
-    // Un mismo usuario no debe tener más de una entrada/salida para el mismo evento
-    // en el mismo día civil. La hora exacta puede variar entre UI, biométrico y API.
-    const duplicateDay = attendanceDayRangeForInstant(now)
-    const existingAttendance = await prisma.attendance.findFirst({
-      where: {
-        userId: user.sub,
-        type,
-        date: { gte: duplicateDay.start, lte: duplicateDay.end },
-        eventId: eventId,
-      },
-    });
-
-    if (existingAttendance) {
-      return res.status(409).json({ message: getDuplicateAttendanceMessage(type) });
-    }
-
-    const nonWorkingDay = await findNonWorkingDayForInstant(evStart)
-    if (nonWorkingDay) {
-      return res.status(403).json({
-        message: `No se puede registrar asistencia: ${nonWorkingDay.reason}`,
-        code: 'ATTENDANCE_BLOCKED_BY_NON_WORKING_DAY',
-        nonWorkingDayId: nonWorkingDay.id,
-      })
-    }
-
-    const blockingLicense = await findApprovedLicenseCoveringEventTime(user.sub, evStart, evEnd)
-    if (blockingLicense) {
-      return res.status(403).json({
-        message:
-          'No se puede registrar asistencia presencial en este evento: el horario está cubierto por una licencia activa. La inasistencia debe figurar como justificada (reconciliación automática).',
-        code: 'ATTENDANCE_BLOCKED_BY_LICENSE',
-        licenseId: blockingLicense.id,
-      })
-    }
-
-    const runtimeSettings = await getAttendanceOperationalSettings();
-    const timingRejection = manualMarkTimingRejection({
-      type,
-      now,
-      schedule: { startAt: evStart, endAt: evEnd },
-      earlyMinutes: earlyEntryWindowMinutes(runtimeSettings.classBridgeGapMinutes),
-    })
-    if (timingRejection) return sendManualMarkRejection(res, timingRejection)
-
-    const status = getAttendanceStatus({
-      type,
-      actualTime: now,
-      startTime: evStart,
-      endTime: evEnd,
-      hasApprovedLicense: false,
-      lateToleranceMinutes:
-        type === 'CHECK_OUT' ? runtimeSettings.earlyExitToleranceMinutes : runtimeSettings.lateToleranceMinutes,
-    });
-
-    const attendance = await prisma.attendance.create({
-      data: {
-        userId: user.sub,
-        type,
-        // Como el reloj biométrico: `date` es el inicio del día civil y `time`, el instante.
-        date: uruguayStartOfDayFromInstant(now),
-        time: now,
-        notes,
-        eventId,
-        schoolYearId: event.schoolYearId,
-        status: status as any,
-      },
-      include: {
-        user: {
-          select: { id: true, name: true, email: true, ...selectOrgRoleCode }
-        },
-        event: {
-          select: { id: true, title: true, type: true, startTime: true, endTime: true }
-        }
-      }
-    });
-
-    res.json(mapAttendanceUser(attendance as any));
-  } catch (error) {
-    console.error('Error registrando asistencia:', error);
-    res.status(500).json({ message: 'Error interno del servidor' });
-  }
-});
-
 // Obtener asistencias del usuario actual
 r.get('/my-attendances', authGuard, requirePermission('attendance.read'), async (req, res) => {
   try {
@@ -753,7 +545,9 @@ r.get('/my-attendances', authGuard, requirePermission('attendance.read'), async 
       include: {
         event: {
           select: { id: true, title: true, type: true, startTime: true, endTime: true }
-        }
+        },
+        // Si la cargó Secretaría porque el reloj no la tomó, la persona ve quién y por qué.
+        manualRecordedBy: { select: { id: true, name: true } },
       },
       orderBy: { date: 'desc' },
     });
@@ -977,6 +771,57 @@ r.post('/materialize-absence', authGuard, requirePermission('attendance.update',
   }
 });
 
+/**
+ * Carga a mano de una marca que el reloj no tomó. Sólo quien controla al personal (Secretaría y
+ * Administración): nadie carga su propia marca. Es opcional; sin marca, la clase es una ausencia.
+ */
+r.get('/manual-mark/options', authGuard, requirePermission('attendance.update', 'all'), async (req, res) => {
+  try {
+    const parsed = manualMarkOptionsSchema.safeParse(req.query);
+    if (!parsed.success) {
+      return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors });
+    }
+    const range = manualMarkDateRange();
+    if (parsed.data.date < range.earliestDate || parsed.data.date > range.latestDate) {
+      return res.status(400).json({
+        message: 'Sólo se cargan marcas de los últimos 30 días, lo mismo que acepta el reloj.',
+        code: 'DATE_OUT_OF_RANGE',
+      });
+    }
+    return res.json(await loadManualMarkOptions({ userId: parsed.data.userId, ymd: parsed.data.date }));
+  } catch (error) {
+    console.error('Error listando clases para cargar una marca:', error);
+    res.status(500).json({ message: 'Error interno del servidor' });
+  }
+});
+
+r.post('/manual-mark', authGuard, requirePermission('attendance.update', 'all'), async (req, res) => {
+  try {
+    const parsed = manualMarkSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors });
+    }
+    const { userId, eventId, date, type, time, reason } = parsed.data;
+    const attendance = await recordManualMark({
+      actorUserId: req.user?.id ?? req.user?.sub ?? null,
+      userId,
+      eventId,
+      ymd: date,
+      type,
+      time,
+      reason,
+      req,
+    });
+    return res.status(201).json(mapAttendanceUser(attendance as any));
+  } catch (error) {
+    if (error instanceof ManualMarkError) {
+      return res.status(error.statusCode).json({ message: error.message, code: error.code });
+    }
+    console.error('Error cargando una marca a mano:', error);
+    res.status(500).json({ message: 'Error interno del servidor' });
+  }
+});
+
 const justifyRangeSchema = z.object({
   userId: z.string().uuid(),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -1124,10 +969,13 @@ r.put('/:id', authGuard, requirePermission('attendance.update', 'all'), async (r
 
     const previous = await prisma.attendance.findUnique({
       where: { id },
-      select: { id: true, status: true, notes: true },
+      select: { id: true, status: true, notes: true, manualRecordedAt: true, biometricPunch: { select: { id: true } } },
     });
     if (!previous) {
       return res.status(404).json({ message: 'Registro de asistencia no encontrado' });
+    }
+    if (presenceNeedsMark(previous, parsed.data.status)) {
+      return res.status(409).json({ message: PRESENCE_NEEDS_MARK_MESSAGE, code: 'PRESENCE_NEEDS_MARK' });
     }
 
     const { reason, ...updateData } = parsed.data;
@@ -1380,9 +1228,15 @@ r.post('/:id/note', authGuard, requirePermission('attendance.update', 'all'), as
       return res.status(400).json({ message: 'La nota no puede estar vacía' });
     }
 
-    const existingAttendance = await prisma.attendance.findUnique({ where: { id } });
+    const existingAttendance = await prisma.attendance.findUnique({
+      where: { id },
+      include: { biometricPunch: { select: { id: true } } },
+    });
     if (!existingAttendance) {
       return res.status(404).json({ message: 'Registro de asistencia no encontrado' });
+    }
+    if (markLate && existingAttendance.type === 'CHECK_IN' && presenceNeedsMark(existingAttendance, 'LATE')) {
+      return res.status(409).json({ message: PRESENCE_NEEDS_MARK_MESSAGE, code: 'PRESENCE_NEEDS_MARK' });
     }
 
     let updateData: any = {

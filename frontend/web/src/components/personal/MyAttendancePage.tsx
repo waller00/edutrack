@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api/client'
 import { useAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
-import MyAttendanceMarkingPanel from './MyAttendanceMarkingPanel'
 import AttendanceHeatmap from '@/components/admin/AttendanceHeatmap'
 import SettingsDetails from '@/components/admin/settings/SettingsDetails'
 import DateRangePicker from '@/components/forms/DateRangePicker'
@@ -31,6 +30,12 @@ import {
 } from '@/lib/attendance/my-attendance-display'
 import { defaultMyAttendanceRange, myAttendanceTiles } from '@/lib/attendance/my-attendance-range'
 import { overlapDays } from '@/lib/personal/licenses'
+import {
+  isManualMark,
+  manualMarkDescription,
+  notesBesidesManualMark,
+  type ManualMarkFields,
+} from '@/lib/attendance/manual-mark'
 import StatTile from '@/components/common/StatTile'
 import {
   PersonalLoading,
@@ -39,7 +44,7 @@ import {
 } from './PersonalPageUi'
 import ModuleHeader from '@/components/common/ModuleHeader'
 
-type AttendanceRecord = {
+type AttendanceRecord = ManualMarkFields & {
   id: string
   type: MyAttendanceType
   status: MyAttendanceStatus
@@ -113,8 +118,6 @@ function AttendanceContent() {
   const [view, setView] = useState('history')
   const [type, setType] = useState('')
   const [page, setPage] = useState(1)
-  const canMark =
-    hasPermission(me, 'attendance.create') && hasPermission(me, 'events.read')
   const rangeError =
     startDate && endDate && startDate > endDate
       ? 'La fecha de fin debe ser posterior al inicio.'
@@ -193,7 +196,6 @@ function AttendanceContent() {
         : record.type === type && !isAbsence(record)),
   )
   const safePage = Math.min(page, Math.max(1, Math.ceil(visible.length / 20)))
-  const activeView = view === 'marking' && !canMark ? 'history' : view
   return (
     <main className="responsive-page max-w-6xl space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -228,17 +230,17 @@ function AttendanceContent() {
         data-tour="my-attendance.views"
         className="flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1"
       >
+        {/* Nadie marca su propia asistencia: la pone el reloj y, si no la tomó, la carga Secretaría. */}
         {[
           ['history', 'Historial'],
           ['summary', 'Resumen'],
-          ...(canMark ? [['marking', 'Marcar asistencia']] : []),
         ].map(([id, label]) => (
           <button
             key={id}
             type="button"
-            aria-pressed={activeView === id}
+            aria-pressed={view === id}
             onClick={() => setView(id)}
-            className={`min-h-10 flex-1 rounded-lg px-3 py-2 text-sm ${activeView === id ? 'bg-emerald-50 font-medium text-emerald-700' : 'text-slate-600 hover:bg-slate-50'}`}
+            className={`min-h-10 flex-1 rounded-lg px-3 py-2 text-sm ${view === id ? 'bg-emerald-50 font-medium text-emerald-700' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             {label}
           </button>
@@ -248,11 +250,6 @@ function AttendanceContent() {
         <p role="alert" className="text-sm text-red-700">
           {rangeError}
         </p>
-      ) : activeView === 'marking' && userId ? (
-        <MyAttendanceMarkingPanel
-          userId={userId}
-          onMarked={() => setRefresh((value) => value + 1)}
-        />
       ) : loading ? (
         <PersonalLoading />
       ) : error ? (
@@ -260,7 +257,7 @@ function AttendanceContent() {
           message={error}
           retry={() => setRefresh((value) => value + 1)}
         />
-      ) : activeView === 'summary' ? (
+      ) : view === 'summary' ? (
         <>
           {summaryError ? (
             <PersonalError
@@ -329,7 +326,9 @@ function AttendanceContent() {
             <ul data-tour="my-attendance.records" className="space-y-3">
               {visible
                 .slice((safePage - 1) * 20, safePage * 20)
-                .map((record) => (
+                .map((record) => {
+                  const notes = notesBesidesManualMark(record)
+                  return (
                   <li
                     key={record.id}
                     className="space-y-3 rounded-xl border border-slate-200 bg-white p-4"
@@ -360,15 +359,24 @@ function AttendanceContent() {
                             {getAttendanceRowStatusLabel(record)}
                           </span>
                         )}
+                        {isManualMark(record) && (
+                          <span className="rounded-full bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                            Cargada a mano
+                          </span>
+                        )}
                       </div>
                     </div>
-                    {record.notes && (
+                    {isManualMark(record) && (
+                      <p className="text-xs text-slate-600">{manualMarkDescription(record)}</p>
+                    )}
+                    {notes && (
                       <SettingsDetails title="Notas del registro">
-                        <p className="text-sm text-slate-600">{record.notes}</p>
+                        <p className="text-sm text-slate-600">{notes}</p>
                       </SettingsDetails>
                     )}
                   </li>
-                ))}
+                  )
+                })}
             </ul>
           )}
           <PersonalPagination

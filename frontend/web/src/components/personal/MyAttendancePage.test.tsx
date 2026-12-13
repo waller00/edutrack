@@ -18,10 +18,6 @@ function renderPage(ui: React.ReactNode) {
   return render(<AuthProvider>{ui}</AuthProvider>)
 }
 
-vi.mock('@/components/personal/MyAttendanceMarkingPanel', () => ({
-  default: () => null,
-}))
-
 const mockedApi = vi.mocked(api)
 
 const ME = {
@@ -150,13 +146,41 @@ it('no consulta asistencia para una cuenta pendiente aunque tenga el permiso', a
   expect(mockedApi).toHaveBeenCalledTimes(1)
   expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument()
 })
-it('ofrece la marcación solo cuando el perfil tiene ambos permisos', async () => {
+it('nadie marca su propia asistencia: no hay pestaña para marcar, ni con el permiso viejo', async () => {
   mockLocation()
   mockedApi.mockReset()
-  mockedApi.mockResolvedValueOnce({ id: 'u1', role: 'PERSONAL', isActive: true, isApproved: true, permissions: ['attendance.read', 'attendance.create', 'events.read'].map(id => ({ id, scope: 'own' })) } as never)
-    .mockResolvedValue([] as never)
+  respond({
+    me: { ...ME, permissions: ['attendance.read', 'attendance.create', 'events.read'].map((id) => ({ id, scope: 'own' })) },
+  })
   renderPage(<MyAttendancePage />)
-  expect(await screen.findByRole('button', { name: 'Marcar asistencia' })).toBeVisible()
+  await screen.findByText('No hay registros de asistencia')
+  expect(screen.getByRole('button', { name: 'Historial' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Marcar asistencia' })).not.toBeInTheDocument()
+})
+
+it('una marca cargada a mano dice quién la cargó y por qué, sin repetir la nota', async () => {
+  mockLocation()
+  mockedApi.mockReset()
+  respond({
+    records: [
+      {
+        id: 'manual-1',
+        type: 'CHECK_IN',
+        status: 'PRESENT',
+        date: '2026-10-09',
+        time: '2026-10-09T11:00:00Z',
+        notes: 'Cargada a mano: Corte de luz en la portería',
+        manualRecordedAt: '2026-10-09T15:00:00Z',
+        manualReason: 'Corte de luz en la portería',
+        manualRecordedBy: { id: 'sec-1', name: 'Ana Secretaria' },
+        event: { id: 'e1', title: 'Matemática 3.º B', type: 'CLASE' },
+      },
+    ],
+  })
+  renderPage(<MyAttendancePage />)
+  expect(await screen.findByText('Cargada a mano por Ana Secretaria: Corte de luz en la portería')).toBeVisible()
+  expect(screen.getByText('Cargada a mano')).toBeVisible()
+  expect(screen.queryByText('Notas del registro')).not.toBeInTheDocument()
 })
 
 it('distingue las faltas derivadas de las marcaciones de entrada y salida', async () => {

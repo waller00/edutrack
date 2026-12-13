@@ -194,7 +194,8 @@ for (const item of items) {
   let jar = adminJar
   if (needsNoSession(name) || isAuthLoginScenario(name) || isPublicScenario(name)) jar = emptyJar
   if (needsNoPermission(name)) jar = noPermissionJar
-  if (name.includes('API-ATT-001') || name.includes('API-ATT-002')) jar = teacherJar
+  // Nadie marca su propia asistencia: el docente recibe 403; la carga (API-ATT-001) es de Secretaría.
+  if (name.includes('API-ATT-002')) jar = teacherJar
 
   if (jar === adminJar && adminJar.cookies.size === 0) {
     await login(adminJar, variables.get('adminEmail'), variables.get('adminPassword'))

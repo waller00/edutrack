@@ -19,10 +19,6 @@ export type RegisterStatus =
   | 'OUT_OF_SCHEDULE'
   | 'UNIDENTIFIED_PUNCH'
 
-export function getDuplicateAttendanceMessage(type: 'CHECK_IN' | 'CHECK_OUT') {
-  return `Ya existe un registro de ${type === 'CHECK_IN' ? 'entrada' : 'salida'} para este evento en esta fecha`
-}
-
 export function getAttendanceStatus(params: {
   type: 'CHECK_IN' | 'CHECK_OUT'
   actualTime: Date

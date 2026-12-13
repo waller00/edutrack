@@ -45,6 +45,9 @@ const { prismaMock } = vi.hoisted(() => ({
     systemSettings: {
       upsert: vi.fn(),
     },
+    auditLog: {
+      create: vi.fn(),
+    },
     $queryRaw: vi.fn(),
     $transaction: vi.fn(),
   },
@@ -562,5 +565,110 @@ describe("biometric ADMS ingest", () => {
         }),
       }),
     );
+  });
+
+  describe("el reloj manda sobre una marca cargada a mano", () => {
+    const manualEntry = {
+      id: "manual-1",
+      type: "CHECK_IN",
+      status: "PRESENT",
+      time: new Date("2026-05-05T13:08:00.000Z"),
+      manualRecordedAt: new Date("2026-05-05T18:00:00.000Z"),
+      manualRecordedById: "sec-1",
+    };
+
+    beforeEach(() => {
+      prismaMock.biometricUserMapping.findFirst.mockResolvedValue({ id: "map-1", userId: "user-1" });
+      prismaMock.biometricPunch.findUnique.mockResolvedValue(null);
+      prismaMock.event.findMany.mockResolvedValue([]);
+      findAssignedEventNearMock.mockResolvedValue({
+        id: "event-1",
+        title: "Matemática",
+        type: "CLASE",
+        startTime: new Date("2026-05-05T13:00:00.000Z"),
+        endTime: new Date("2026-05-05T14:30:00.000Z"),
+      });
+      prismaMock.attendance.update.mockImplementation(async ({ where, data }: any) => ({ id: where.id, type: "CHECK_IN", ...data }));
+      prismaMock.biometricPunch.create.mockResolvedValue({ id: "p-reader" });
+      prismaMock.auditLog.create.mockResolvedValue({});
+    });
+
+    function expectReaderTookTheManualRow(time: string) {
+      expect(prismaMock.attendance.create).not.toHaveBeenCalled();
+      expect(prismaMock.attendance.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "manual-1" },
+          data: expect.objectContaining({
+            time: new Date(time),
+            status: "LATE",
+            manualRecordedAt: null,
+            manualRecordedById: null,
+            manualReason: null,
+          }),
+        }),
+      );
+      // La marca cruda queda vinculada a esa fila, no como repetida.
+      expect(prismaMock.biometricPunch.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ attendanceId: "manual-1", processStatus: "PROCESSED" }) }),
+      );
+      expect(prismaMock.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: "ATTENDANCE_MANUAL_REPLACED_BY_READER",
+            entityId: "manual-1",
+            metadata: expect.objectContaining({ previousTime: "10:08", previousStatus: "PRESENT", recordedById: "sec-1" }),
+          }),
+        }),
+      );
+    }
+
+    it("una marca sin tipo cerca de la cargada es esa misma: la reemplaza con la hora del reloj", async () => {
+      prismaMock.attendance.findFirst
+        .mockResolvedValueOnce(manualEntry) // la última del día
+        .mockResolvedValueOnce(manualEntry); // la de esa clase y ese tipo
+
+      const res = await request(app())
+        .post("/biometric/adms-ingest")
+        .set("x-biometric-secret", "local-secret")
+        .send({ ...payload, timestamp: "2026-05-05T13:10:00.000Z" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.duplicate).toBe(false);
+      expectReaderTookTheManualRow("2026-05-05T13:10:00.000Z");
+    });
+
+    it("una entrada con tipo la reemplaza aunque caiga dentro de la ventana de repetidas", async () => {
+      prismaMock.attendance.findFirst
+        .mockResolvedValueOnce(manualEntry) // la última del día
+        .mockResolvedValueOnce(null) // repetidas: las cargadas a mano no cuentan
+        .mockResolvedValueOnce(manualEntry); // la de esa clase y ese tipo
+
+      const res = await request(app())
+        .post("/biometric/adms-ingest")
+        .set("x-biometric-secret", "local-secret")
+        .send({ ...payload, punchType: "CHECK_IN", timestamp: "2026-05-05T13:11:00.000Z" });
+
+      expect(res.status).toBe(201);
+      const repeatedLookup = prismaMock.attendance.findFirst.mock.calls[1][0];
+      expect(repeatedLookup.where).toMatchObject({ type: "CHECK_IN", manualRecordedAt: null });
+      expectReaderTookTheManualRow("2026-05-05T13:11:00.000Z");
+    });
+
+    it("la marca de otra clase no toca la cargada a mano", async () => {
+      prismaMock.attendance.findFirst
+        .mockResolvedValueOnce({ ...manualEntry, type: "CHECK_OUT", time: new Date("2026-05-05T11:00:00.000Z") })
+        .mockResolvedValueOnce(null);
+      prismaMock.attendance.create.mockResolvedValue({ id: "att-new", type: "CHECK_IN", status: "LATE", eventId: "event-1" });
+
+      const res = await request(app())
+        .post("/biometric/adms-ingest")
+        .set("x-biometric-secret", "local-secret")
+        .send({ ...payload, timestamp: "2026-05-05T13:10:00.000Z" });
+
+      expect(res.status).toBe(201);
+      expect(prismaMock.attendance.create).toHaveBeenCalled();
+      expect(prismaMock.attendance.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: "manual-1" } }));
+      expect(prismaMock.auditLog.create).not.toHaveBeenCalled();
+    });
   });
 });
