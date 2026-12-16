@@ -5,8 +5,9 @@ import { periodGradePatch, type PeriodGradeInput } from './period-closure.js'
  * Escritura de C, R, conducta e informe con historial (§6.2).
  *
  * Antes el cierre hacía un `upsert` y listo: la R —la nota oficial— se podía cambiar sin dejar
- * rastro. Ahora cada guardado que corrige algo deja una `PeriodGradeRevision` con lo anterior y
- * lo nuevo.
+ * rastro. Ahora cada guardado que cambia algo deja una `PeriodGradeRevision` con lo anterior y lo
+ * nuevo. La primera carga también (sin anterior): la fila guarda sólo al último que la tocó
+ * (`updatedBy`, uno para C, R, conducta e informe), y sin la revisión no quedaba quién cargó cada dato.
  */
 
 type Stored = {
@@ -36,35 +37,52 @@ const NUMERIC_FIELDS = [
 
 const textOf = (value: string | null | undefined) => (value ?? '').trim()
 
-/**
- * Qué del guardado es una corrección: un campo que **ya tenía dato** y cambió (o se borró).
- * Poner un dato por primera vez es cargarlo, no corregirlo, igual que con las notas, donde la
- * primera carga no genera revisión. `null` si no hubo correcciones.
- */
-export function periodGradeRevision(previous: Stored | null, patch: PeriodGradeInput): PeriodGradeRevisionData | null {
-  if (!previous) return null
-  const data: PeriodGradeRevisionData = { judgementChanged: false }
+const NOTHING: Stored = {
+  valueHundredths: null,
+  meetingValueHundredths: null,
+  conductValueHundredths: null,
+  conceptualJudgement: null,
+}
+
+function numericChanges(stored: Stored, patch: PeriodGradeInput, data: PeriodGradeRevisionData): boolean {
   let changed = false
   for (const [field, before, after] of NUMERIC_FIELDS) {
     if (patch[field] === undefined) continue
-    const old = previous[field]
+    const old = stored[field]
     const next = patch[field] ?? null
-    if (old == null || old === next) continue
+    if (old === next) continue
     data[before] = old
     data[after] = next
     changed = true
   }
-  if (patch.conceptualJudgement !== undefined) {
-    const old = textOf(previous.conceptualJudgement)
-    const next = textOf(patch.conceptualJudgement)
-    if (old !== '' && old !== next) {
-      data.judgementChanged = true
-      data.previousJudgement = previous.conceptualJudgement
-      data.newJudgement = patch.conceptualJudgement ?? null
-      changed = true
-    }
-  }
-  return changed ? data : null
+  return changed
+}
+
+function judgementChange(stored: Stored, patch: PeriodGradeInput, data: PeriodGradeRevisionData): boolean {
+  if (patch.conceptualJudgement === undefined) return false
+  if (textOf(stored.conceptualJudgement) === textOf(patch.conceptualJudgement)) return false
+  data.judgementChanged = true
+  data.previousJudgement = stored.conceptualJudgement
+  data.newJudgement = patch.conceptualJudgement ?? null
+  return true
+}
+
+/**
+ * Qué cambia el guardado, campo por campo, con lo anterior y lo nuevo. Un campo que se carga por
+ * primera vez queda con el anterior en nulo: es lo que dice quién lo puso. `null` si no cambió nada.
+ */
+export function periodGradeRevision(previous: Stored | null, patch: PeriodGradeInput): PeriodGradeRevisionData | null {
+  const stored = previous ?? NOTHING
+  const data: PeriodGradeRevisionData = { judgementChanged: false }
+  const numeric = numericChanges(stored, patch, data)
+  const judgement = judgementChange(stored, patch, data)
+  return numeric || judgement ? data : null
+}
+
+/** ¿Corrige algo que ya tenía dato? Cargar por primera vez queda en el historial, pero no es corregir. */
+export function isCorrection(data: PeriodGradeRevisionData): boolean {
+  const numeric = NUMERIC_FIELDS.some(([, before]) => data[before] != null)
+  return numeric || (data.judgementChanged && textOf(data.previousJudgement) !== '')
 }
 
 export type PeriodGradeWrite = {
@@ -74,7 +92,7 @@ export type PeriodGradeWrite = {
 
 /**
  * Guarda las filas de un período dentro de la transacción del llamador, con su historial.
- * Devuelve cuántas correcciones quedaron registradas.
+ * Devuelve cuántas correcciones quedaron registradas (las primeras cargas no cuentan).
  */
 export async function writePeriodGrades(
   tx: Prisma.TransactionClient,
@@ -129,7 +147,7 @@ export async function writePeriodGrades(
         ...revision,
       },
     })
-    revisions += 1
+    if (isCorrection(revision)) revisions += 1
   }
   return revisions
 }

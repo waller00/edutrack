@@ -111,13 +111,14 @@ export function toSavePayload(draft: SheetDraft): Array<{
   studentId: string
   valueHundredths: number | null
   isAbsent: boolean
-  comment: string | null
+  /** Vacío borra el comentario (`null` no lo toca: ver `services/gradebook/grading.ts`). */
+  comment: string
 }> {
   return dirtyCells(draft).map((cell) => ({
     studentId: cell.studentId,
     valueHundredths: cell.isAbsent ? null : parseToHundredths(cell.input),
     isAbsent: cell.isAbsent,
-    comment: cell.comment.trim() === '' ? null : cell.comment.trim(),
+    comment: cell.comment.trim(),
   }))
 }
 

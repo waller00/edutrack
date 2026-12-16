@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { periodGradeRevision, writePeriodGrades } from './period-grade-history.js'
+import { isCorrection, periodGradeRevision, writePeriodGrades } from './period-grade-history.js'
 
 const STORED = { valueHundredths: 800, meetingValueHundredths: 900, conductValueHundredths: null, conceptualJudgement: 'Avanza.' }
 
@@ -19,9 +19,20 @@ describe('periodGradeRevision', () => {
     })
   })
 
-  it('cargar por primera vez no es corregir', () => {
-    expect(periodGradeRevision(STORED, { conductValueHundredths: 300 })).toBeNull()
-    expect(periodGradeRevision(null, { valueHundredths: 800 })).toBeNull()
+  it('cargar por primera vez queda en el historial (es lo que dice quién lo puso), pero no es corregir', () => {
+    const conduct = periodGradeRevision(STORED, { conductValueHundredths: 300 })
+    expect(conduct).toEqual({ judgementChanged: false, previousConductValueHundredths: null, newConductValueHundredths: 300 })
+    expect(isCorrection(conduct!)).toBe(false)
+
+    const first = periodGradeRevision(null, { valueHundredths: 800, conceptualJudgement: 'Avanza.' })
+    expect(first).toMatchObject({ previousValueHundredths: null, newValueHundredths: 800, judgementChanged: true, previousJudgement: null })
+    expect(isCorrection(first!)).toBe(false)
+  })
+
+  it('una carga junto con una corrección cuenta como corrección', () => {
+    const mixed = periodGradeRevision(STORED, { conductValueHundredths: 300, meetingValueHundredths: 1000 })
+    expect(isCorrection(mixed!)).toBe(true)
+    expect(isCorrection(periodGradeRevision(STORED, { conceptualJudgement: 'Otro.' })!)).toBe(true)
   })
 
   it('reenviar lo mismo no deja revisión', () => {
@@ -67,15 +78,32 @@ describe('writePeriodGrades', () => {
     })
   })
 
-  it('la primera carga crea la fila con el snapshot y sin revisión', async () => {
+  it('la primera carga crea la fila con el snapshot y deja quién la cargó, sin contarla como corrección', async () => {
     const db = tx([])
-    await writePeriodGrades(db as never, {
+    const corrections = await writePeriodGrades(db as never, {
       gradeBookPeriodId: 'gbp-1',
       rows: [{ student, entry: { valueHundredths: 700 } }],
       actorUserId: 'u-1',
       origin: 'TEACHER',
     })
     expect(db.periodGrade.upsert.mock.calls[0][0].create).toMatchObject({ studentLastName: 'Benítez', valueHundredths: 700 })
+    expect(db.periodGradeRevision.create.mock.calls[0][0].data).toMatchObject({
+      studentId: 's1',
+      changedByUserId: 'u-1',
+      previousValueHundredths: null,
+      newValueHundredths: 700,
+    })
+    expect(corrections).toBe(0)
+  })
+
+  it('reenviar lo mismo no deja revisión', async () => {
+    const db = tx([{ studentId: 's1', ...STORED }])
+    await writePeriodGrades(db as never, {
+      gradeBookPeriodId: 'gbp-1',
+      rows: [{ student, entry: { valueHundredths: 800 } }],
+      actorUserId: 'u-1',
+      origin: 'TEACHER',
+    })
     expect(db.periodGradeRevision.create).not.toHaveBeenCalled()
   })
 })

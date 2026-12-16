@@ -511,6 +511,16 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > ya importada se reimporta con **su** tramo y **su** escala, y el bloqueo por tramo cerrado mira ese
 > tramo: antes, eligiendo un tramo abierto en el formulario, se escribían notas en uno cerrado.
 
+> **Nada de la libreta se reescribe sin dejar el antes y el después, en la misma transacción.**
+> Notas: `GradeRevision`, **también la primera carga** (`initialEntry`: la fila de la nota guarda
+> sólo al último que la tocó) y el comentario. C, R, conducta e informe: `PeriodGradeRevision`,
+> también al cargar (`isCorrection` separa carga de corrección). Datos de una evaluación (tramo,
+> escala, fecha, título, tipo): `AssessmentRevision`. Planificación e informe del grupo:
+> `GradeBookTextRevision`. Una escritura nueva de la libreta va con su historial dentro de su
+> transacción, no sólo con una línea de auditoría (que en plazo no se espera y no lleva valores).
+> En `saveGrades` el comentario `null` o ausente **no** se toca y `''` lo borra: la planilla del
+> grupo mandaba `null` en cada fila y borraría comentarios ajenos.
+
 > **Corregir en EduTrack una nota importada la pasa a Moodle** (`saveGrades` →
 > `services/gradebook/moodle-push.ts` → cola `GRADE_PUSH` → `integrations/moodle/grade-push.ts`).
 > Sólo valores («No rindió» y borrar no se pasan), sólo actividades (una columna manual del libro no

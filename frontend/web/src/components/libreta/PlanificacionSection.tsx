@@ -5,6 +5,7 @@ import { Loader2, Save } from 'lucide-react'
 import { api } from '@/lib/api/client'
 import { useLibreta } from '@/contexts/LibretaContext'
 import { useUnsavedChangesWarning } from '@/lib/hooks/useUnsavedChangesWarning'
+import TextHistory from '@/components/gradebook/TextHistory'
 
 type Planning = {
   formative: string | null
@@ -175,6 +176,9 @@ export default function PlanificacionSection() {
           Guardar planificación
         </button>
       )}
+
+      {/* Cada guardado deja la versión anterior: después de guardar se vuelve a pedir. */}
+      <TextHistory key={stamp.updatedAt ?? 'sin-cambios'} gradeBookId={gradeBookId} section="planning" />
     </div>
   )
 }

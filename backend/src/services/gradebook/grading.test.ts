@@ -124,6 +124,7 @@ describe('saveGrades', () => {
     vi.clearAllMocks()
     prismaMock.$transaction.mockImplementation(async (fn: any) => fn(txMock))
     txMock.assessmentGrade.findMany.mockResolvedValue([])
+    txMock.assessmentGrade.create.mockResolvedValue({ id: 'g-new' })
     moodleEnabledMock.mockReturnValue(false)
   })
 
@@ -184,6 +185,14 @@ describe('saveGrades', () => {
       expect(enqueueGradePushMock).toHaveBeenCalledWith('a-1', 's1')
     })
 
+    it('cambiar sólo el comentario no se pasa a Moodle', async () => {
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 700, comment: 'Revisar' }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.update.mock.calls[0][0].data).toEqual({ comment: 'Revisar' })
+      expect(txMock.assessmentGrade.updateMany).not.toHaveBeenCalled()
+      expect(enqueueGradePushMock).not.toHaveBeenCalled()
+    })
+
     it('sin cambios no se encola nada', async () => {
       await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 700 }] }, prismaMock as any)
 
@@ -210,11 +219,88 @@ describe('saveGrades', () => {
     })
   })
 
-  it('la primera carga crea sin dejar revisión: no hay nada que reescribir', async () => {
-    const res = await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 700 }] }, prismaMock as any)
+  it('la primera carga deja su revisión (quién puso la nota), sin contarla como corrección', async () => {
+    const res = await saveGrades(
+      { ...base, entries: [{ studentId: 's1', valueHundredths: 700, comment: 'Buen trabajo' }] },
+      prismaMock as any,
+    )
 
     expect(res).toMatchObject({ created: 1, updated: 0, revisions: 0 })
-    expect(txMock.gradeRevision.create).not.toHaveBeenCalled()
+    expect(txMock.gradeRevision.create).toHaveBeenCalledTimes(1)
+    expect(txMock.gradeRevision.create.mock.calls[0][0].data).toMatchObject({
+      assessmentGradeId: 'g-new',
+      assessmentId: 'a-1',
+      studentId: 's1',
+      initialEntry: true,
+      previousValueHundredths: null,
+      previousIsAbsent: null,
+      newValueHundredths: 700,
+      newIsAbsent: false,
+      commentChanged: true,
+      previousComment: null,
+      newComment: 'Buen trabajo',
+      origin: 'TEACHER',
+      changedByUserId: 'teacher-1',
+    })
+  })
+
+  describe('el comentario', () => {
+    const stored = {
+      id: 'g1',
+      studentId: 's1',
+      valueHundredths: 700,
+      scaleLevelId: 'l-alto',
+      isAbsent: false,
+      comment: 'Entregó tarde',
+      importedValueHundredths: null,
+    }
+
+    beforeEach(() => {
+      txMock.assessmentGrade.findMany.mockResolvedValue([stored])
+    })
+
+    it('cambiar sólo el comentario lo guarda y deja revisión, sin tocar quién calificó', async () => {
+      const res = await saveGrades(
+        { ...base, entries: [{ studentId: 's1', valueHundredths: 700, comment: 'Entregó a tiempo' }] },
+        prismaMock as any,
+      )
+
+      expect(res).toMatchObject({ updated: 1, unchanged: 0, revisions: 1 })
+      expect(txMock.assessmentGrade.update.mock.calls[0][0].data).toEqual({ comment: 'Entregó a tiempo' })
+      expect(txMock.gradeRevision.create.mock.calls[0][0].data).toMatchObject({
+        initialEntry: false,
+        previousValueHundredths: 700,
+        newValueHundredths: 700,
+        commentChanged: true,
+        previousComment: 'Entregó tarde',
+        newComment: 'Entregó a tiempo',
+      })
+    })
+
+    it('un comentario vacío lo borra', async () => {
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 700, comment: '  ' }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.update.mock.calls[0][0].data).toEqual({ comment: null })
+      expect(txMock.gradeRevision.create.mock.calls[0][0].data).toMatchObject({ previousComment: 'Entregó tarde', newComment: null })
+    })
+
+    it('sin comentario (o con null, como la planilla del grupo) no se toca: cambiar la nota lo conserva', async () => {
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 900, comment: null }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.update.mock.calls[0][0].data).not.toHaveProperty('comment')
+      expect(txMock.gradeRevision.create.mock.calls[0][0].data).toMatchObject({ commentChanged: false, newValueHundredths: 900 })
+    })
+
+    it('el mismo comentario no deja revisión', async () => {
+      const res = await saveGrades(
+        { ...base, entries: [{ studentId: 's1', valueHundredths: 700, comment: 'Entregó tarde' }] },
+        prismaMock as any,
+      )
+
+      expect(res).toMatchObject({ unchanged: 1, revisions: 0 })
+      expect(txMock.assessmentGrade.update).not.toHaveBeenCalled()
+      expect(txMock.gradeRevision.create).not.toHaveBeenCalled()
+    })
   })
 
   it('guarda el snapshot de identidad del estudiante', async () => {

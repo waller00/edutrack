@@ -1,4 +1,4 @@
-import type { GradeRevisionOrigin, PrismaClient } from '@prisma/client'
+import type { GradeRevisionOrigin, Prisma, PrismaClient } from '@prisma/client'
 import { prisma as defaultPrisma } from '../../db/prisma.js'
 import { resolveLevel } from '../academic-config/grade-value.js'
 import { enqueueMoodlePush, markMoodlePush } from './moodle-push.js'
@@ -8,7 +8,8 @@ import { enqueueMoodlePush, markMoodlePush } from './moodle-push.js'
  *
  * Regla central: **nada se sobrescribe en silencio**. Toda escritura que cambie un valor ya
  * cargado deja una fila en `GradeRevision` con el valor anterior, el nuevo, el autor y el origen.
- * El primer registro no genera revisión: no hay nada que reescribir.
+ * La primera carga también deja la suya (`initialEntry`): no corrige nada, pero es lo único que
+ * dice quién puso la nota, porque la fila guarda sólo al último que la tocó.
  */
 
 export class GradingError extends Error {
@@ -28,6 +29,11 @@ export type IncomingGrade = {
   valueHundredths?: number | null
   scaleLevelId?: string | null
   isAbsent?: boolean
+  /**
+   * `undefined` o `null`: el comentario queda como está (la planilla del grupo no lo toca). `''` lo
+   * borra; un texto lo reemplaza. `null` no borra a propósito: una pestaña con la versión anterior
+   * mandaba `null` en cada fila y borraría comentarios ajenos.
+   */
   comment?: string | null
   /** Sólo la importación desde Moodle: el valor que trajo, para saber después si se corrigió acá. */
   importedValueHundredths?: number
@@ -68,6 +74,7 @@ export type SaveGradesResult = {
   created: number
   updated: number
   unchanged: number
+  /** Correcciones: cambios a notas que ya estaban. La primera carga no cuenta. */
   revisions: number
 }
 
@@ -116,6 +123,8 @@ type ExistingGrade = {
   scaleLevelId: string | null
   isAbsent: boolean
 }
+
+type StoredGrade = ExistingGrade & { comment: string | null; importedValueHundredths: number | null }
 
 /** Valores ya resueltos que se van a guardar (con el tramo derivado, no el que mandó el cliente). */
 export type ResolvedGrade = {
@@ -166,6 +175,21 @@ function needsImportedValueSync(
   return entry.importedValueHundredths !== undefined && current.importedValueHundredths !== entry.importedValueHundredths
 }
 
+/** El comentario que pide el lote: `undefined` si no lo toca, `null` si lo borra (`''`), o el texto. */
+export function incomingComment(entry: Pick<IncomingGrade, 'comment'>): string | null | undefined {
+  if (entry.comment == null) return undefined
+  const text = entry.comment.trim()
+  return text === '' ? null : text
+}
+
+export type CommentChange = { previousComment: string | null; newComment: string | null }
+
+/** Qué cambia del comentario; `null` si el lote no lo toca o trae el mismo. */
+export function commentChange(current: string | null, incoming: string | null | undefined): CommentChange | null {
+  if (incoming === undefined || (current ?? null) === incoming) return null
+  return { previousComment: current ?? null, newComment: incoming }
+}
+
 function validateEntries(params: SaveGradesParams): void {
   assertStudentsInRoster(params.entries, params.roster)
   for (const entry of params.entries) {
@@ -188,11 +212,119 @@ function logChange(log: ChangeLog, studentId: string, data: ResolvedGrade): void
   else log.clearedStudentIds.push(studentId)
 }
 
+type Tx = Prisma.TransactionClient
+
+/** Cómo terminó cada alumno del lote. `COMMENTED` cambió sólo el comentario: no va a Moodle. */
+type EntryOutcome = 'CREATED' | 'UPDATED' | 'COMMENTED' | 'UNCHANGED'
+
+/** La fila del historial: con lo anterior (nada, en la primera carga), lo nuevo y el comentario. */
+function revisionData(
+  params: SaveGradesParams,
+  studentId: string,
+  gradeId: string,
+  current: StoredGrade | null,
+  next: ResolvedGrade,
+  comment: CommentChange | null,
+) {
+  return {
+    assessmentGradeId: gradeId,
+    assessmentId: params.assessmentId,
+    studentId,
+    previousValueHundredths: current?.valueHundredths ?? null,
+    newValueHundredths: next.valueHundredths,
+    previousScaleLevelId: current?.scaleLevelId ?? null,
+    newScaleLevelId: next.scaleLevelId,
+    previousIsAbsent: current ? current.isAbsent : null,
+    newIsAbsent: next.isAbsent,
+    initialEntry: current === null,
+    commentChanged: comment !== null,
+    previousComment: comment?.previousComment ?? null,
+    newComment: comment?.newComment ?? null,
+    reason: params.reason ?? null,
+    origin: params.origin,
+    changedByUserId: params.actorUserId,
+  }
+}
+
+/** Primera carga: la nota y su revisión, que es lo que deja dicho quién la puso. */
+async function createGrade(
+  tx: Tx,
+  params: SaveGradesParams,
+  entry: IncomingGrade,
+  student: RosterEntry,
+  next: ResolvedGrade,
+  comment: CommentChange | null,
+): Promise<EntryOutcome> {
+  const created = await tx.assessmentGrade.create({
+    data: {
+      assessmentId: params.assessmentId,
+      studentId: entry.studentId,
+      studentEnrollmentId: student.studentEnrollmentId,
+      // Snapshot: una baja posterior no reescribe esta calificación.
+      studentLastName: student.lastName,
+      studentFirstName: student.firstName,
+      studentDocumentId: student.documentId,
+      ...next,
+      comment: comment?.newComment ?? null,
+      gradedByUserId: params.actorUserId,
+      gradedAt: new Date(),
+      ...importedValueData(entry),
+    },
+    select: { id: true },
+  })
+  await tx.gradeRevision.create({ data: revisionData(params, entry.studentId, created.id, null, next, comment) })
+  return 'CREATED'
+}
+
+/**
+ * Una nota que ya estaba. Si cambia el valor, queda quién la calificó; si cambia sólo el
+ * comentario, se guarda el comentario (antes se descartaba en silencio) sin tocar quién calificó.
+ * En los dos casos queda la revisión.
+ */
+async function updateGrade(
+  tx: Tx,
+  params: SaveGradesParams,
+  entry: IncomingGrade,
+  current: StoredGrade,
+  next: ResolvedGrade,
+  comment: CommentChange | null,
+): Promise<EntryOutcome> {
+  const valueChanged = hasChanges(current, next)
+  if (!valueChanged && !comment) {
+    if (needsImportedValueSync(current, entry)) {
+      await tx.assessmentGrade.update({ where: { id: current.id }, data: importedValueData(entry) })
+    }
+    return 'UNCHANGED'
+  }
+  const commentData = comment ? { comment: comment.newComment } : {}
+  const data = valueChanged
+    ? { ...next, ...commentData, gradedByUserId: params.actorUserId, gradedAt: new Date(), ...importedValueData(entry) }
+    : { ...commentData, ...importedValueData(entry) }
+  await tx.assessmentGrade.update({ where: { id: current.id }, data })
+  await tx.gradeRevision.create({ data: revisionData(params, entry.studentId, current.id, current, next, comment) })
+  return valueChanged ? 'UPDATED' : 'COMMENTED'
+}
+
+function tally(result: SaveGradesResult, changes: ChangeLog, studentId: string, next: ResolvedGrade, outcome: EntryOutcome) {
+  if (outcome === 'UNCHANGED') {
+    result.unchanged++
+    return
+  }
+  if (outcome === 'CREATED') result.created++
+  else {
+    result.updated++
+    result.revisions++
+  }
+  // Sólo un cambio de nota va a Moodle: el comentario no se pasa.
+  if (outcome !== 'COMMENTED') logChange(changes, studentId, next)
+}
+
 /**
  * Guarda el lote de calificaciones de una evaluación.
  *
  * Va en una transacción: la planilla es una unidad de trabajo del docente, y una escritura a
- * medias dejaría una parte del grupo calificada y la otra no, sin forma de saber cuál.
+ * medias dejaría una parte del grupo calificada y la otra no, sin forma de saber cuál. La nota y
+ * su revisión se escriben juntas: no puede quedar una sin la otra.
  *
  * Si la evaluación vino de Moodle, lo que se corrige acá se pasa también a Moodle
  * (`moodle-push.ts`); lo que escribe la importación misma, no.
@@ -217,70 +349,24 @@ export async function saveGrades(
         valueHundredths: true,
         scaleLevelId: true,
         isAbsent: true,
+        comment: true,
         importedValueHundredths: true,
       },
     })
     const byStudent = new Map(existing.map((row) => [row.studentId, row]))
 
     for (const entry of params.entries) {
-      const student = rosterById.get(entry.studentId)!
-      const current = byStudent.get(entry.studentId)
-      const data = {
+      const current = byStudent.get(entry.studentId) ?? null
+      const next: ResolvedGrade = {
         valueHundredths: entry.valueHundredths ?? null,
         scaleLevelId: levelIdFor(entry, params.scale),
         isAbsent: entry.isAbsent ?? false,
-        comment: entry.comment ?? null,
-        gradedByUserId: params.actorUserId,
-        gradedAt: new Date(),
-        ...importedValueData(entry),
       }
-
-      if (!current) {
-        await tx.assessmentGrade.create({
-          data: {
-            assessmentId: params.assessmentId,
-            studentId: entry.studentId,
-            studentEnrollmentId: student.studentEnrollmentId,
-            // Snapshot: una baja posterior no reescribe esta calificación.
-            studentLastName: student.lastName,
-            studentFirstName: student.firstName,
-            studentDocumentId: student.documentId,
-            ...data,
-          },
-        })
-        result.created++
-        logChange(changes, entry.studentId, data)
-        continue
-      }
-
-      if (!hasChanges(current, data)) {
-        if (needsImportedValueSync(current, entry)) {
-          await tx.assessmentGrade.update({ where: { id: current.id }, data: importedValueData(entry) })
-        }
-        result.unchanged++
-        continue
-      }
-
-      await tx.assessmentGrade.update({ where: { id: current.id }, data })
-      await tx.gradeRevision.create({
-        data: {
-          assessmentGradeId: current.id,
-          assessmentId: params.assessmentId,
-          studentId: entry.studentId,
-          previousValueHundredths: current.valueHundredths,
-          newValueHundredths: data.valueHundredths,
-          previousScaleLevelId: current.scaleLevelId,
-          newScaleLevelId: data.scaleLevelId,
-          previousIsAbsent: current.isAbsent,
-          newIsAbsent: data.isAbsent,
-          reason: params.reason ?? null,
-          origin: params.origin,
-          changedByUserId: params.actorUserId,
-        },
-      })
-      result.updated++
-      result.revisions++
-      logChange(changes, entry.studentId, data)
+      const comment = commentChange(current?.comment ?? null, incomingComment(entry))
+      const outcome = current
+        ? await updateGrade(tx, params, entry, current, next, comment)
+        : await createGrade(tx, params, entry, rosterById.get(entry.studentId)!, next, comment)
+      tally(result, changes, entry.studentId, next, outcome)
     }
 
     toMoodle = await markMoodlePush(tx, params, changes)

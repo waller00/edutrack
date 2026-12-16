@@ -14,6 +14,8 @@ const { prismaMock, rosterMock, accessMock, scopeMock, saveGradesMock, previewMo
     periodGrade: { findMany: vi.fn(), upsert: vi.fn() },
     periodGradeRevision: { create: vi.fn(), findMany: vi.fn() },
     gradeRevision: { create: vi.fn(), findMany: vi.fn() },
+    assessmentRevision: { create: vi.fn(), findMany: vi.fn() },
+    gradeBookTextRevision: { createMany: vi.fn(), findMany: vi.fn() },
     gradeBookPlanning: { findUnique: vi.fn(), upsert: vi.fn() },
     student: { findUnique: vi.fn(), findMany: vi.fn() },
     studentAccommodation: { updateMany: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
@@ -638,6 +640,56 @@ describe('DELETE /:id/assessments/:assessmentId', () => {
       .set('Authorization', `Bearer ${tok()}`)
 
     expect(prismaMock.$executeRaw).toHaveBeenCalled()
+  })
+})
+
+describe('PATCH /:id/assessments/:assessmentId', () => {
+  const SNAPSHOT = {
+    periodId: PERIOD_ID,
+    date: new Date('2026-05-10T12:00:00.000Z'),
+    title: 'Escrito 1',
+    gradingScaleId: SCALE_ID,
+    activityTypeId: null,
+    description: null,
+    notes: null,
+  }
+
+  beforeEach(() => {
+    readyForAssessments()
+    prismaMock.assessment.findUnique.mockResolvedValue(SNAPSHOT)
+    prismaMock.assessment.update.mockResolvedValue({ ...ASSESSMENT, ...SNAPSHOT, title: 'Escrito 1 (recuperación)', date: new Date('2026-05-12T12:00:00.000Z') })
+  })
+
+  it('deja el antes y el después en el historial de la evaluación, dentro de la misma transacción', async () => {
+    const res = await request(app())
+      .patch(`/gradebook/${GB_ID}/assessments/${ASSESSMENT_ID}`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send({ title: 'Escrito 1 (recuperación)', date: '2026-05-12' })
+
+    expect(res.status).toBe(200)
+    expect(prismaMock.$transaction).toHaveBeenCalled()
+    expect(prismaMock.assessmentRevision.create.mock.calls[0][0].data).toMatchObject({
+      assessmentId: ASSESSMENT_ID,
+      changes: {
+        title: { from: 'Escrito 1', to: 'Escrito 1 (recuperación)' },
+        date: { from: '2026-05-10', to: '2026-05-12' },
+      },
+      origin: 'TEACHER',
+      changedByUserId: 'teacher-1',
+    })
+    // La auditoría nombra los campos; los valores quedan en el historial.
+    expect(prismaMock.auditLog.create.mock.calls[0][0].data.metadata).toMatchObject({ changedFields: ['date', 'title'] })
+  })
+
+  it('guardar lo mismo no deja historial', async () => {
+    prismaMock.assessment.update.mockResolvedValue({ ...ASSESSMENT, ...SNAPSHOT })
+
+    await request(app())
+      .patch(`/gradebook/${GB_ID}/assessments/${ASSESSMENT_ID}`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send({ title: 'Escrito 1' })
+
+    expect(prismaMock.assessmentRevision.create).not.toHaveBeenCalled()
   })
 })
 
@@ -1492,6 +1544,12 @@ describe('POST /:id/moodle/import', () => {
     expect(prismaMock.assessment.update.mock.calls[0][0].data).not.toHaveProperty('periodId')
     expect(prismaMock.assessment.update.mock.calls[0][0].data).not.toHaveProperty('gradingScaleId')
     expect(res.body.data[0].typeChanged).toBe(true)
+    // El cambio de columna queda en el historial de la evaluación, como hecho por la importación.
+    expect(prismaMock.assessmentRevision.create.mock.calls[0][0].data).toMatchObject({
+      assessmentId: ASSESSMENT_ID,
+      origin: 'MOODLE_IMPORT',
+      changes: { activityTypeId: { from: null, to: TYPE_ID } },
+    })
   })
 
   it('un tipo de otro docente o inactivo no se acepta', async () => {
@@ -2022,6 +2080,7 @@ describe('supervisión: Dirección y Adscripción ven la libreta pero no la edit
   it('administración sí edita la planificación del docente, y queda auditado', async () => {
     prismaMock.gradeBook.findUnique.mockResolvedValue({ ...ROW, teacherUserId: 'otro-docente' })
     accessMock.mockResolvedValue({ level: 'SUPERVISION', canRead: true, canGrade: true, canPlan: true })
+    prismaMock.gradeBookPlanning.findUnique.mockResolvedValue(null)
     prismaMock.gradeBookPlanning.upsert.mockResolvedValue({ gradeBookId: GB_ID })
 
     const res = await request(app())
@@ -2031,6 +2090,29 @@ describe('supervisión: Dirección y Adscripción ven la libreta pero no la edit
 
     expect(res.status).toBe(200)
     expect(prismaMock.gradeBookPlanning.upsert).toHaveBeenCalled()
+    // Queda la versión anterior (aunque fuera vacía) y quién la corrigió.
+    expect(prismaMock.gradeBookTextRevision.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ field: 'PLANNING_FORMATIVE', previousText: null, newText: 'Ajuste', origin: 'ADMIN_CORRECTION', changedByUserId: 'admin-1' }),
+    ])
+    const audit = prismaMock.auditLog.create.mock.calls.find(([arg]) => arg.data.action === 'GRADEBOOK_PLANNING_UPDATED')
+    expect(audit?.[0].data.metadata).toMatchObject({ changedFields: ['PLANNING_FORMATIVE'] })
+  })
+
+  it('el docente que cambia su planificación deja la versión anterior', async () => {
+    prismaMock.gradeBook.findUnique.mockResolvedValue(ROW)
+    accessMock.mockResolvedValue({ level: 'OWNER', canRead: true, canGrade: true, canPlan: true })
+    prismaMock.gradeBookPlanning.findUnique.mockResolvedValue({ formative: 'Unidad 1', replanning: 'Más tiempo', attachments: null })
+    prismaMock.gradeBookPlanning.upsert.mockResolvedValue({ gradeBookId: GB_ID })
+
+    await request(app())
+      .put(`/gradebook/${GB_ID}/planning`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send({ formative: 'Unidad 1 y 2', replanning: 'Más tiempo' })
+
+    // Sólo lo que cambió: la replanificación quedó igual.
+    expect(prismaMock.gradeBookTextRevision.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ field: 'PLANNING_FORMATIVE', previousText: 'Unidad 1', newText: 'Unidad 1 y 2', origin: 'TEACHER' }),
+    ])
   })
 
   it('el docente sigue pudiendo las dos cosas', async () => {
@@ -2752,7 +2834,13 @@ describe('historial de notas', () => {
   it('borrar una nota deja la revisión antes de borrarla', async () => {
     readyForAssessments()
     prismaMock.gradeBookPeriod.findUnique.mockResolvedValue({ status: 'OPEN' })
-    prismaMock.assessmentGrade.findUnique.mockResolvedValue({ id: 'ag-1', valueHundredths: 700, scaleLevelId: null, isAbsent: false })
+    prismaMock.assessmentGrade.findUnique.mockResolvedValue({
+      id: 'ag-1',
+      valueHundredths: 700,
+      scaleLevelId: null,
+      isAbsent: false,
+      comment: 'Entregó tarde',
+    })
     prismaMock.assessmentGrade.count.mockResolvedValue(0)
 
     const res = await request(app())
@@ -2766,6 +2854,9 @@ describe('historial de notas', () => {
       studentId: SID,
       previousValueHundredths: 700,
       newValueHundredths: null,
+      // El comentario se va con la nota: queda en la revisión.
+      commentChanged: true,
+      previousComment: 'Entregó tarde',
       reason: 'Nota borrada',
     })
     expect(prismaMock.gradeRevision.create.mock.invocationCallOrder[0]).toBeLessThan(
@@ -2773,10 +2864,23 @@ describe('historial de notas', () => {
     )
   })
 
-  it('GET /:id/history junta las correcciones de notas y de C y R del alumno', async () => {
+  it('GET /:id/history junta cargas y correcciones de notas, de C y R y de las evaluaciones del alumno', async () => {
     prismaMock.gradeBook.findUnique.mockResolvedValue(ROW)
     prismaMock.assessment.findMany.mockResolvedValue([
-      { id: 'a-1', title: 'Escrito 1', date: new Date('2026-04-10T12:00:00.000Z'), deletedAt: null },
+      { id: 'a-1', title: 'Escrito 1', date: new Date('2026-04-10T12:00:00.000Z'), scope: 'GROUP' },
+      // Nota suelta de otro alumno: sus cambios no son de este historial.
+      { id: 'a-2', title: 'Oral de Pedro', date: new Date('2026-04-11T12:00:00.000Z'), scope: 'INDIVIDUAL' },
+    ])
+    prismaMock.assessmentGrade.findMany.mockResolvedValue([])
+    prismaMock.assessmentRevision.findMany.mockResolvedValue([
+      {
+        id: 'ar-1',
+        assessmentId: 'a-1',
+        changes: { periodId: { from: 'p-1', to: 'p-2', fromLabel: '1.er tramo', toLabel: '2.º tramo' } },
+        origin: 'TEACHER',
+        changedBy: { name: 'Ana G' },
+        changedAt: new Date('2026-04-13T15:00:00.000Z'),
+      },
     ])
     prismaMock.gradeRevision.findMany.mockResolvedValue([
       {
@@ -2814,6 +2918,13 @@ describe('historial de notas', () => {
     expect(res.status).toBe(200)
     expect(res.body.grades[0]).toMatchObject({ assessmentTitle: 'Escrito 1', deleted: true, changedByName: 'Ana G' })
     expect(res.body.periods[0]).toMatchObject({ periodName: '1.ª Entrega', newMeetingValueHundredths: 700 })
+    expect(res.body.assessments[0]).toMatchObject({
+      assessmentTitle: 'Escrito 1',
+      changes: { periodId: { fromLabel: '1.er tramo', toLabel: '2.º tramo' } },
+      changedByName: 'Ana G',
+    })
+    // Las del grupo y las sueltas con nota de este alumno; la de otro alumno, no.
+    expect(prismaMock.assessmentRevision.findMany.mock.calls[0][0].where).toEqual({ assessmentId: { in: ['a-1'] } })
     // Sólo de esta libreta: las evaluaciones se buscan por la libreta, también las dadas de baja.
     expect(prismaMock.assessment.findMany.mock.calls[0][0].where).toEqual({ gradeBookId: GB_ID })
   })
@@ -2916,6 +3027,41 @@ describe('planilla del liceo: tramos y entregas', () => {
       data: { groupReport: 'Buen grupo.', groupReportUpdatedByUserId: 'teacher-1' },
     })
     expect(res.body.data.body).toBe('Buen grupo.')
+    // El informe que visa Dirección queda con su historial.
+    expect(prismaMock.gradeBookTextRevision.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ field: 'GROUP_REPORT', gradeBookPeriodId: 'gbp-e1', newText: 'Buen grupo.', origin: 'TEACHER', changedByUserId: 'teacher-1' }),
+    ])
+  })
+
+  it('el historial del informe del grupo es del período pedido', async () => {
+    prismaMock.gradeBook.findUnique.mockResolvedValue(ROW)
+    prismaMock.gradeBookTextRevision.findMany.mockResolvedValue([
+      {
+        id: 'tr-1',
+        field: 'GROUP_REPORT',
+        previousText: 'Buen grupo.',
+        newText: 'Grupo con altibajos.',
+        origin: 'TEACHER',
+        changedBy: { name: 'Ana G' },
+        changedAt: new Date('2026-05-21T12:00:00.000Z'),
+      },
+    ])
+
+    const res = await request(app())
+      .get(`/gradebook/${GB_ID}/text-history?section=group-report&periodId=${PERIOD_ID}`)
+      .set('Authorization', `Bearer ${tok()}`)
+    const missing = await request(app())
+      .get(`/gradebook/${GB_ID}/text-history?section=group-report`)
+      .set('Authorization', `Bearer ${tok()}`)
+
+    expect(res.status).toBe(200)
+    expect(res.body.data[0]).toMatchObject({ previousText: 'Buen grupo.', newText: 'Grupo con altibajos.', changedByName: 'Ana G' })
+    expect(prismaMock.gradeBookTextRevision.findMany.mock.calls[0][0].where).toEqual({
+      gradeBookId: GB_ID,
+      field: { in: ['GROUP_REPORT'] },
+      gradeBookPeriod: { periodId: PERIOD_ID },
+    })
+    expect(missing.status).toBe(400)
   })
 
   it('Secretaría no escribe el informe del grupo: las libretas no son suyas', async () => {

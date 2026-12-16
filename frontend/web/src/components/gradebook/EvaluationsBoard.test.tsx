@@ -282,7 +282,7 @@ describe('<EvaluationsBoard />', () => {
 
     await waitFor(() => expect(callBody('PUT', '/assessments/escrito/grades')).not.toBeNull())
     expect(callBody('PATCH', '/assessments/escrito')).toBeNull()
-    expect(callBody('PUT', '/assessments/escrito/grades').entries[0]).toMatchObject({ valueHundredths: 1100, comment: null })
+    expect(callBody('PUT', '/assessments/escrito/grades').entries[0]).toMatchObject({ valueHundredths: 1100, comment: '' })
   })
 })
 
@@ -412,8 +412,8 @@ describe('<EvaluationsBoard /> calificar a todo el grupo', () => {
     expect(callBody('POST', '/assessments')).toMatchObject({ title: 'Escrito 1', scope: 'GROUP', periodId: 'p1', gradingScaleId: 'sc-12' })
     expect(callBody('PUT', '/assessments/nueva/grades')).toEqual({
       entries: [
-        { studentId: 's1', valueHundredths: 900, isAbsent: false, comment: null },
-        { studentId: 's2', valueHundredths: null, isAbsent: true, comment: null },
+        { studentId: 's1', valueHundredths: 900, isAbsent: false },
+        { studentId: 's2', valueHundredths: null, isAbsent: true },
       ],
     })
   })
@@ -430,7 +430,7 @@ describe('<EvaluationsBoard /> calificar a todo el grupo', () => {
 
     await waitFor(() => expect(callBody('PUT', '/assessments/nueva/grades')).not.toBeNull())
     expect(callBody('PUT', '/assessments/nueva/grades').entries).toEqual([
-      { studentId: 's2', valueHundredths: 700, isAbsent: false, comment: null },
+      { studentId: 's2', valueHundredths: 700, isAbsent: false },
     ])
   })
 })

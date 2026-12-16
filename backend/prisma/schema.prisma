@@ -181,6 +181,8 @@ model User {
   assessmentGradesGiven                  AssessmentGrade[]                @relation("AssessmentGradeGradedBy")
   gradeRevisions                         GradeRevision[]                  @relation("GradeRevisionChangedBy")
   periodGradeRevisions                   PeriodGradeRevision[]            @relation("PeriodGradeRevisionChangedBy")
+  assessmentRevisions                    AssessmentRevision[]             @relation("AssessmentRevisionChangedBy")
+  gradeBookTextRevisions                 GradeBookTextRevision[]          @relation("GradeBookTextRevisionChangedBy")
   gradeBookPeriodsClosed                 GradeBookPeriod[]                @relation("GradeBookPeriodClosedBy")
   gradeBookPeriodsReopened               GradeBookPeriod[]                @relation("GradeBookPeriodReopenedBy")
   gradeBookPeriodGroupReports            GradeBookPeriod[]                @relation("GradeBookPeriodGroupReportUpdatedBy")
@@ -1925,6 +1927,7 @@ model GradeBook {
   accessLogs          GradeBookAccessLog[]
   planning            GradeBookPlanning?
   development         CourseDevelopmentEntry[]
+  textRevisions       GradeBookTextRevision[]
 
   @@index([schoolYearId, status])
   @@index([teacherUserId, status])
@@ -1979,6 +1982,7 @@ model Assessment {
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
   grades            AssessmentGrade[]
+  revisions         AssessmentRevision[]
 
   /// Idempotencia de la importación: un ítem de Moodle produce una sola evaluación por libreta.
   /// Los `MANUAL` llevan `moodleGradeItemId` nulo y Postgres no los hace colisionar entre sí.
@@ -2068,6 +2072,13 @@ model GradeRevision {
   newScaleLevelId         String?
   previousIsAbsent        Boolean?
   newIsAbsent             Boolean?
+  /// Primera carga de la nota: no corrige nada, deja quién la puso y cuándo. La fila de la nota
+  /// guarda sólo al último que la tocó (`gradedBy`), y con eso se perdía quién la cargó.
+  initialEntry            Boolean  @default(false)
+  /// El comentario cambió. Se guarda el texto: un cambio sólo de comentario también deja rastro.
+  commentChanged          Boolean  @default(false)
+  previousComment         String?  @db.Text
+  newComment              String?  @db.Text
 
   reason          String?             @db.Text
   origin          GradeRevisionOrigin
@@ -2109,6 +2120,61 @@ model PeriodGradeRevision {
   changedAt       DateTime            @default(now())
 
   @@index([gradeBookPeriodId, studentId, changedAt])
+  @@index([changedByUserId])
+}
+
+/// Historial de los datos de una evaluación (§6.2). Mover de tramo, cambiar la escala, la fecha, el
+/// título o el tipo cambia en qué boletín cuentan sus notas y cómo se leen: antes quedaba sólo una
+/// línea de auditoría sin valores. Una fila por edición, con lo que cambió (antes y después).
+///
+/// Append-only y en la misma transacción que la edición. Las evaluaciones no se borran (baja
+/// lógica), así que el historial queda con ellas.
+model AssessmentRevision {
+  id              String              @id @default(uuid())
+  assessmentId    String
+  assessment      Assessment          @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  /// Sólo lo que cambió: `{ campo: { from, to, fromLabel?, toLabel? } }`, con el nombre del tramo,
+  /// la escala o el tipo congelado al guardar (`services/gradebook/assessment-history.ts`).
+  changes         Json
+  origin          GradeRevisionOrigin
+  changedByUserId String?
+  changedBy       User?               @relation("AssessmentRevisionChangedBy", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  changedAt       DateTime            @default(now())
+
+  @@index([assessmentId, changedAt])
+  @@index([changedByUserId])
+}
+
+/// Textos de la libreta que se reescriben enteros al guardar.
+enum GradeBookTextField {
+  PLANNING_FORMATIVE
+  PLANNING_REPLANNING
+  PLANNING_ATTACHMENTS
+  GROUP_REPORT
+}
+
+/// Historial de la planificación y del informe general del grupo (§6.2).
+///
+/// Son un solo texto que cada guardado reemplaza: sin esto, Dirección visaba un texto que después
+/// podía cambiar sin rastro. Una fila por campo que cambió, con el texto anterior y el nuevo, en la
+/// misma transacción que el guardado. Con las fechas se sabe qué texto había cuando se visó.
+model GradeBookTextRevision {
+  id                String              @id @default(uuid())
+  gradeBookId       String
+  gradeBook         GradeBook           @relation(fields: [gradeBookId], references: [id], onDelete: Cascade)
+  /// Período del informe del grupo; nulo en la planificación, que es de toda la libreta.
+  gradeBookPeriodId String?
+  gradeBookPeriod   GradeBookPeriod?    @relation(fields: [gradeBookPeriodId], references: [id], onDelete: Cascade)
+  field             GradeBookTextField
+  previousText      String?             @db.Text
+  newText           String?             @db.Text
+  origin            GradeRevisionOrigin
+  changedByUserId   String?
+  changedBy         User?               @relation("GradeBookTextRevisionChangedBy", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  changedAt         DateTime            @default(now())
+
+  @@index([gradeBookId, field, changedAt])
+  @@index([gradeBookPeriodId, changedAt])
   @@index([changedByUserId])
 }
 
@@ -2157,6 +2223,7 @@ model GradeBookPeriod {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   endorsements Endorsement[]
+  textRevisions GradeBookTextRevision[]
 
   @@unique([gradeBookId, periodId])
   @@index([gradeBookId, status])

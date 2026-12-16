@@ -49,6 +49,12 @@ import {
 } from '../services/student-attendance/edit-window.js'
 import { GRADE_BLOCK_MESSAGES, assessmentWritePermissions } from '../services/gradebook/edit-window.js'
 import { GradingError, saveGrades } from '../services/gradebook/grading.js'
+import {
+  ASSESSMENT_SNAPSHOT_SELECT,
+  recordAssessmentRevision,
+} from '../services/gradebook/assessment-history.js'
+import { GRADE_DELETED_REASON, loadStudentHistory } from '../services/gradebook/student-history.js'
+import { PLANNING_FIELDS, loadTextHistory, recordTextRevisions } from '../services/gradebook/text-history.js'
 import ExcelJS from 'exceljs'
 import {
   buildClosureSheet,
@@ -1664,24 +1670,40 @@ r.patch('/:id/assessments/:assessmentId', requirePermission('gradebook.grade'), 
       if (periodError) return res.status(400).json(periodError)
     }
 
-    const updated = await prisma.assessment.update({
-      where: { id: ctx.assessment.id },
-      data: {
-        ...(d.periodId === undefined ? {} : { periodId: d.periodId }),
-        ...(d.date === undefined ? {} : { date: parseYmd(d.date) }),
-        ...(d.title === undefined ? {} : { title: d.title }),
-        ...(d.description === undefined ? {} : { description: d.description ?? null }),
-        ...(d.activityTypeId === undefined ? {} : { activityTypeId: d.activityTypeId ?? null }),
-        ...(d.gradingScaleId === undefined ? {} : { gradingScaleId: d.gradingScaleId }),
-        ...(d.notes === undefined ? {} : { notes: d.notes ?? null }),
-      },
-      include: ASSESSMENT_INCLUDE,
+    // La edición y su antes/después van juntos: mover de tramo o cambiar la escala cambia en qué
+    // boletín cuentan las notas y cómo se leen (`services/gradebook/assessment-history.ts`).
+    const { updated, changedFields } = await prisma.$transaction(async (tx) => {
+      const before =
+        (await tx.assessment.findUnique({ where: { id: ctx.assessment.id }, select: ASSESSMENT_SNAPSHOT_SELECT })) ??
+        ctx.assessment
+      const row = await tx.assessment.update({
+        where: { id: ctx.assessment.id },
+        data: {
+          ...(d.periodId === undefined ? {} : { periodId: d.periodId }),
+          ...(d.date === undefined ? {} : { date: parseYmd(d.date) }),
+          ...(d.title === undefined ? {} : { title: d.title }),
+          ...(d.description === undefined ? {} : { description: d.description ?? null }),
+          ...(d.activityTypeId === undefined ? {} : { activityTypeId: d.activityTypeId ?? null }),
+          ...(d.gradingScaleId === undefined ? {} : { gradingScaleId: d.gradingScaleId }),
+          ...(d.notes === undefined ? {} : { notes: d.notes ?? null }),
+        },
+        include: ASSESSMENT_INCLUDE,
+      })
+      const fields = await recordAssessmentRevision(tx, {
+        assessmentId: row.id,
+        before,
+        after: row,
+        origin: ctx.permissions.outsideWindow ? 'ADMIN_CORRECTION' : 'TEACHER',
+        actorUserId: ctx.userId ?? null,
+      })
+      return { updated: row, changedFields: fields }
     })
 
     await auditGradeWrite(req, ctx.permissions.outsideWindow, {
       action: AuditAction.ASSESSMENT_UPDATED,
       entityId: updated.id,
-      metadata: { gradeBookId: ctx.row.id, outsideWindow: ctx.permissions.outsideWindow },
+      // Sólo los nombres de los campos: los valores quedan en el historial de la evaluación.
+      metadata: { gradeBookId: ctx.row.id, outsideWindow: ctx.permissions.outsideWindow, changedFields },
     })
     return res.json({ data: serializeAssessment(updated) })
   } catch (error) {
@@ -1717,7 +1739,6 @@ r.delete('/:id/assessments/:assessmentId', requirePermission('gradebook.grade'),
 })
 
 /** Motivo de la revisión que deja el borrado de una nota; el historial lo rotula "borrada". */
-const GRADE_DELETED_REASON = 'Nota borrada'
 
 /**
  * Quita la calificación de un alumno en una evaluación (vista carta / detalle).
@@ -1738,7 +1759,7 @@ r.delete(
       const studentId = String(req.params.studentId || '')
       const existing = await prisma.assessmentGrade.findUnique({
         where: { assessmentId_studentId: { assessmentId: ctx.assessment.id, studentId } },
-        select: { id: true, valueHundredths: true, scaleLevelId: true, isAbsent: true },
+        select: { id: true, valueHundredths: true, scaleLevelId: true, isAbsent: true, comment: true },
       })
       if (!existing) return res.status(404).json({ message: 'Calificación no encontrada' })
 
@@ -1755,6 +1776,9 @@ r.delete(
             newScaleLevelId: null,
             previousIsAbsent: existing.isAbsent,
             newIsAbsent: false,
+            // El comentario se va con la nota: queda en la revisión.
+            commentChanged: existing.comment != null,
+            previousComment: existing.comment ?? null,
             reason: GRADE_DELETED_REASON,
             origin: ctx.permissions.outsideWindow ? 'ADMIN_CORRECTION' : 'TEACHER',
             changedByUserId: ctx.userId ?? null,
@@ -2699,14 +2723,24 @@ r.put('/:id/periods/:periodId/group-report', requirePermission('gradebook.close'
     }
 
     const body = parsed.data.body?.trim() || null
-    const updated = await prisma.gradeBookPeriod.update({
-      where: { id: ctx.state.id },
-      data: {
-        groupReport: body,
-        groupReportUpdatedAt: new Date(),
-        groupReportUpdatedByUserId: req.user?.id ?? req.user?.sub ?? null,
-      },
-      select: { groupReport: true, groupReportUpdatedAt: true },
+    const actorUserId = req.user?.id ?? req.user?.sub ?? null
+    // El texto y su versión anterior van juntos: es lo que Dirección visa.
+    const updated = await prisma.$transaction(async (tx) => {
+      const before = await tx.gradeBookPeriod.findUnique({ where: { id: ctx.state.id }, select: { groupReport: true } })
+      const row = await tx.gradeBookPeriod.update({
+        where: { id: ctx.state.id },
+        data: { groupReport: body, groupReportUpdatedAt: new Date(), groupReportUpdatedByUserId: actorUserId },
+        select: { groupReport: true, groupReportUpdatedAt: true },
+      })
+      await recordTextRevisions(tx, {
+        gradeBookId: ctx.row.id,
+        gradeBookPeriodId: ctx.state.id,
+        before: { GROUP_REPORT: before?.groupReport ?? null },
+        after: { GROUP_REPORT: body },
+        origin: periodGradeOrigin(ctx.access),
+        actorUserId,
+      })
+      return row
     })
     return res.json({ data: { body: updated.groupReport, updatedAt: updated.groupReportUpdatedAt } })
   } catch (error) {
@@ -2948,10 +2982,9 @@ r.get('/:id/endorsements', requirePermission('gradebook.read'), async (req: any,
 })
 
 /**
- * Historial de un alumno en esta libreta (§6.2): las correcciones de sus notas y de su C, R,
- * conducta e informe, con quién, cuándo y desde dónde. Lo lee quien puede leer la libreta.
- *
- * Incluye las evaluaciones dadas de baja: borrar una nota no borra lo que pasó con ella.
+ * Historial de un alumno en esta libreta (§6.2): quién cargó, cambió o borró cada nota (con su
+ * comentario), su C, R, conducta e informe, y los cambios de las evaluaciones que lo incluyen. Lo
+ * lee quien puede leer la libreta (`services/gradebook/student-history.ts`).
  */
 r.get('/:id/history', requirePermission('gradebook.read'), async (req: any, res) => {
   try {
@@ -2961,74 +2994,7 @@ r.get('/:id/history', requirePermission('gradebook.read'), async (req: any, res)
     if (!z.string().uuid().safeParse(studentId).success) {
       return res.status(400).json({ message: 'Falta el alumno.', code: 'STUDENT_REQUIRED' })
     }
-
-    const assessments = await prisma.assessment.findMany({
-      where: { gradeBookId: ctx.row.id },
-      select: { id: true, title: true, date: true, deletedAt: true },
-    })
-    const assessmentById = new Map(assessments.map((a) => [a.id, a]))
-    const ids = [...assessmentById.keys()]
-    const [gradeRevisions, periodRevisions] = await Promise.all([
-      ids.length === 0
-        ? Promise.resolve([])
-        : prisma.gradeRevision.findMany({
-            where: {
-              OR: [
-                { assessmentId: { in: ids }, studentId },
-                // Filas de antes de `assessmentId`: se ubican por la nota, que todavía existe.
-                { assessmentId: null, assessmentGrade: { assessmentId: { in: ids }, studentId } },
-              ],
-            },
-            include: { changedBy: { select: { name: true } }, assessmentGrade: { select: { assessmentId: true } } },
-            orderBy: { changedAt: 'desc' },
-            take: 200,
-          }),
-      prisma.periodGradeRevision.findMany({
-        where: { studentId, gradeBookPeriod: { gradeBookId: ctx.row.id } },
-        include: {
-          changedBy: { select: { name: true } },
-          gradeBookPeriod: { select: { period: { select: { name: true } } } },
-        },
-        orderBy: { changedAt: 'desc' },
-        take: 200,
-      }),
-    ])
-
-    return res.json({
-      grades: gradeRevisions.map((rev) => {
-        const assessment = assessmentById.get(rev.assessmentId ?? rev.assessmentGrade?.assessmentId ?? '')
-        return {
-          id: rev.id,
-          assessmentTitle: assessment?.title ?? null,
-          assessmentDate: assessment ? assessment.date.toISOString().slice(0, 10) : null,
-          previousValueHundredths: rev.previousValueHundredths,
-          newValueHundredths: rev.newValueHundredths,
-          previousIsAbsent: rev.previousIsAbsent,
-          newIsAbsent: rev.newIsAbsent,
-          deleted: rev.reason === GRADE_DELETED_REASON,
-          reason: rev.reason,
-          origin: rev.origin,
-          changedByName: rev.changedBy?.name ?? null,
-          changedAt: rev.changedAt.toISOString(),
-        }
-      }),
-      periods: periodRevisions.map((rev) => ({
-        id: rev.id,
-        periodName: rev.gradeBookPeriod.period.name,
-        previousValueHundredths: rev.previousValueHundredths,
-        newValueHundredths: rev.newValueHundredths,
-        previousMeetingValueHundredths: rev.previousMeetingValueHundredths,
-        newMeetingValueHundredths: rev.newMeetingValueHundredths,
-        previousConductValueHundredths: rev.previousConductValueHundredths,
-        newConductValueHundredths: rev.newConductValueHundredths,
-        judgementChanged: rev.judgementChanged,
-        previousJudgement: rev.previousJudgement,
-        newJudgement: rev.newJudgement,
-        origin: rev.origin,
-        changedByName: rev.changedBy?.name ?? null,
-        changedAt: rev.changedAt.toISOString(),
-      })),
-    })
+    return res.json(await loadStudentHistory({ gradeBookId: ctx.row.id, studentId }))
   } catch (error) {
     console.error('[gradebook] history:', error)
     return res.status(500).json({ message: 'Error interno del servidor' })
@@ -3289,7 +3255,18 @@ async function upsertImportedAssessment(params: {
       data.activityTypeId = params.activityTypeId
     }
     if (Object.keys(data).length === 0) return existing
-    return prisma.assessment.update({ where: { id: existing.id }, data, select: IMPORTED_ROW_SELECT })
+    // Cambiar el tipo (o el tramo al revivirla) también queda en el historial de la evaluación.
+    return prisma.$transaction(async (tx) => {
+      const row = await tx.assessment.update({ where: { id: existing.id }, data, select: IMPORTED_ROW_SELECT })
+      await recordAssessmentRevision(tx, {
+        assessmentId: existing.id,
+        before: { periodId: existing.periodId, activityTypeId: existing.activityTypeId },
+        after: { periodId: row.periodId, activityTypeId: row.activityTypeId },
+        origin: 'MOODLE_IMPORT',
+        actorUserId: params.userId,
+      })
+      return row
+    })
   }
   return prisma.assessment.create({
     data: {
@@ -4007,24 +3984,76 @@ r.put('/:id/planning', requirePermission('gradebook.plan'), async (req: any, res
       attachments: d.attachments ?? null,
       updatedByUserId: actorUserId,
     }
-    const saved = await prisma.gradeBookPlanning.upsert({
-      where: { gradeBookId: ctx.row.id },
-      update: data,
-      create: { gradeBookId: ctx.row.id, ...data },
+    const supervisor = isSupervisorWrite(ctx.access)
+    // La planificación se reescribe entera: cada parte que cambia deja su versión anterior.
+    const { saved, changedFields } = await prisma.$transaction(async (tx) => {
+      const before = await tx.gradeBookPlanning.findUnique({
+        where: { gradeBookId: ctx.row.id },
+        select: { formative: true, replanning: true, attachments: true },
+      })
+      const row = await tx.gradeBookPlanning.upsert({
+        where: { gradeBookId: ctx.row.id },
+        update: data,
+        create: { gradeBookId: ctx.row.id, ...data },
+      })
+      const fields = await recordTextRevisions(tx, {
+        gradeBookId: ctx.row.id,
+        before: {
+          PLANNING_FORMATIVE: before?.formative ?? null,
+          PLANNING_REPLANNING: before?.replanning ?? null,
+          PLANNING_ATTACHMENTS: before?.attachments ?? null,
+        },
+        after: { PLANNING_FORMATIVE: data.formative, PLANNING_REPLANNING: data.replanning, PLANNING_ATTACHMENTS: data.attachments },
+        origin: supervisor ? 'ADMIN_CORRECTION' : 'TEACHER',
+        actorUserId: actorUserId ?? null,
+      })
+      return { saved: row, changedFields: fields }
     })
-    if (isSupervisorWrite(ctx.access)) {
+    if (supervisor && changedFields.length > 0) {
       recordAuditEvent({
         action: AuditAction.GRADEBOOK_PLANNING_UPDATED,
         actorUserId: actorUserId ?? null,
         req,
         entityType: 'GradeBook',
         entityId: ctx.row.id,
-        metadata: { gradeBookId: ctx.row.id } as never,
+        metadata: { gradeBookId: ctx.row.id, changedFields } as never,
       })
     }
     return res.json({ data: saved })
   } catch (error) {
     console.error('[gradebook] planning save:', error)
+    return res.status(500).json({ message: 'Error interno del servidor' })
+  }
+})
+
+const textHistoryQuerySchema = z.object({
+  section: z.enum(['planning', 'group-report']),
+  periodId: z.string().uuid().optional(),
+})
+
+/**
+ * Versiones de la planificación o del informe del grupo de un período: quién cambió qué texto y
+ * cuándo, con el anterior y el nuevo (`services/gradebook/text-history.ts`). Lo lee quien lee la
+ * libreta; el suplente no (como la planificación).
+ */
+r.get('/:id/text-history', requirePermission('gradebook.read'), async (req: any, res) => {
+  const parsed = textHistoryQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors })
+  if (parsed.data.section === 'group-report' && !parsed.data.periodId) {
+    return res.status(400).json({ message: 'Falta el período.', code: 'PERIOD_REQUIRED' })
+  }
+  try {
+    const ctx = await loadContext(req, res)
+    if (!ctx) return
+    const planning = parsed.data.section === 'planning'
+    const data = await loadTextHistory({
+      gradeBookId: ctx.row.id,
+      fields: planning ? PLANNING_FIELDS : ['GROUP_REPORT'],
+      periodId: planning ? null : parsed.data.periodId,
+    })
+    return res.json({ data })
+  } catch (error) {
+    console.error('[gradebook] text history:', error)
     return res.status(500).json({ message: 'Error interno del servidor' })
   }
 })
