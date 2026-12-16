@@ -1,6 +1,7 @@
 import type { GradeRevisionOrigin, PrismaClient } from '@prisma/client'
 import { prisma as defaultPrisma } from '../../db/prisma.js'
 import { resolveLevel } from '../academic-config/grade-value.js'
+import { enqueueMoodlePush, markMoodlePush } from './moodle-push.js'
 
 /**
  * Escritura de calificaciones (RF-042, RF-043) con historial de cambios (§6.2, §6.3).
@@ -179,11 +180,22 @@ function validateEntries(params: SaveGradesParams): void {
   }
 }
 
+/** Lo que cambió en el lote, para pasarlo a Moodle si la evaluación vino de allá. */
+type ChangeLog = { valueStudentIds: string[]; clearedStudentIds: string[] }
+
+function logChange(log: ChangeLog, studentId: string, data: ResolvedGrade): void {
+  if (data.valueHundredths != null && !data.isAbsent) log.valueStudentIds.push(studentId)
+  else log.clearedStudentIds.push(studentId)
+}
+
 /**
  * Guarda el lote de calificaciones de una evaluación.
  *
  * Va en una transacción: la planilla es una unidad de trabajo del docente, y una escritura a
  * medias dejaría una parte del grupo calificada y la otra no, sin forma de saber cuál.
+ *
+ * Si la evaluación vino de Moodle, lo que se corrige acá se pasa también a Moodle
+ * (`moodle-push.ts`); lo que escribe la importación misma, no.
  */
 export async function saveGrades(
   params: SaveGradesParams,
@@ -193,6 +205,8 @@ export async function saveGrades(
 
   const rosterById = new Map(params.roster.map((r) => [r.studentId, r]))
   const result: SaveGradesResult = { created: 0, updated: 0, unchanged: 0, revisions: 0 }
+  const changes: ChangeLog = { valueStudentIds: [], clearedStudentIds: [] }
+  let toMoodle: string[] = []
 
   await db.$transaction(async (tx) => {
     const existing = await tx.assessmentGrade.findMany({
@@ -235,6 +249,7 @@ export async function saveGrades(
           },
         })
         result.created++
+        logChange(changes, entry.studentId, data)
         continue
       }
 
@@ -265,8 +280,12 @@ export async function saveGrades(
       })
       result.updated++
       result.revisions++
+      logChange(changes, entry.studentId, data)
     }
+
+    toMoodle = await markMoodlePush(tx, params, changes)
   })
 
+  await enqueueMoodlePush(params.assessmentId, toMoodle)
   return result
 }

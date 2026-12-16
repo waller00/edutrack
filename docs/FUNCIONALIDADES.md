@@ -814,9 +814,13 @@ todavía no se habilita, está cerrado o reabierto, y si al alumno le falta comp
   libreta (*Revisión y visado*) o desde la barra de reuniones del cierre. Reabrir una **entrega reabre también los tramos** que su
   cierre congeló (si no, sus notas de evaluación seguirían bloqueadas para todos), y el docente
   recibe un aviso (`GRADEBOOK_PERIOD_REOPENED`) con el motivo.
-- **Importación desde Moodle (§11 ter · Moodle):** previsualizar y confirmar. Idempotente por
+- **Importación desde Moodle (§11 ter · Moodle):** previsualizar y confirmar. Cada actividad se
+  importa con el **tipo de evaluación** que elige el docente (la pantalla lo propone por el nombre y
+  la clase de actividad), que decide su columna de la planilla. Idempotente por
   `(libreta, ítem de Moodle)`, convierte proporcionalmente a la escala elegida y **nunca toca un
-  período cerrado**. Detalle en `docs/MOODLE_INTEGRACION.md`.
+  período cerrado**. Corregir en EduTrack una nota importada la pasa también al libro de Moodle
+  (salvo «No rindió», un borrado o una columna manual), y la libreta dice junto a la nota si ya
+  llegó. Detalle en `docs/MOODLE_INTEGRACION.md`.
 
 ### Vistas institucionales (RF-031, RF-060, RF-061, RF-070)
 
@@ -1224,8 +1228,9 @@ Cuando `MOODLE_BASE_URL` y `MOODLE_WS_TOKEN` están configurados:
 - Servicio externo Edutrack en Moodle debe estar **habilitado** con token REST válido.
 
 Además de la provisión de cuentas y la matriculación, EduTrack **importa** las calificaciones del
-libro de Moodle hacia su libreta digital (ver §11 ter y `docs/MOODLE_INTEGRACION.md`). La
-importación es unidireccional: EduTrack es la fuente de verdad y **no** escribe notas en Moodle.
+libro de Moodle hacia su libreta digital (ver §11 ter y `docs/MOODLE_INTEGRACION.md`). EduTrack
+es la fuente de verdad: lo único que escribe en Moodle es la corrección de una nota importada, en el
+libro de calificaciones.
 
 ---
 
@@ -1337,7 +1342,7 @@ Funcionalidades **no** implementadas:
 | Predicción ML de inasistencias | **No implementado** en el código actual |
 | Portal padres/tutores (rol PADRE) | **No implementado** como rol operativo |
 | App móvil nativa | **No**; web responsive |
-| Sincronización **bidireccional** Moodle (escribir notas en Moodle) | **No**; la importación es sólo Moodle → EduTrack |
+| Sincronización **bidireccional** Moodle | **Parcial**: se importa Moodle → EduTrack, y vuelve a Moodle sólo la corrección de una nota importada |
 | Portal de consulta para estudiantes y familias | **No**; la libreta es para el personal del liceo (docente, adscripción, dirección, inspección) |
 | Pagos en línea de cuotas estudiantiles | **No**; solo registro administrativo de cuotas |
 | Control de asistencia estudiantil **por biométrico** | **No**; el biométrico es solo para personal. La asistencia de alumnos la carga el docente (ver §11 bis) |

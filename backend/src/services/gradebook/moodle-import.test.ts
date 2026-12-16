@@ -5,6 +5,7 @@ const { prismaMock, moodleMocks } = vi.hoisted(() => ({
     moodleObjectMap: { findMany: vi.fn() },
     assessment: { findMany: vi.fn() },
     gradeRevision: { findMany: vi.fn() },
+    gradeBookPeriod: { findMany: vi.fn() },
   },
   moodleMocks: {
     enabled: vi.fn(),
@@ -42,6 +43,16 @@ const ITEM = {
 }
 
 const TARGET = { minHundredths: 100, maxHundredths: 1200 }
+
+/** La evaluación que el ítem 10 ya generó, tal como la lee la previsualización. */
+const EXISTING_ROW = {
+  id: 'as-1',
+  moodleGradeItemId: 10,
+  activityTypeId: 'type-escrito',
+  periodId: 'p-1',
+  period: { name: '1.er tramo' },
+  gradingScale: { minValueHundredths: 100, maxValueHundredths: 1200 },
+}
 
 beforeEach(() => vi.clearAllMocks())
 
@@ -354,9 +365,10 @@ describe('buildImportPreview', () => {
           grades: [{ studentId: 's1', ...moodleGrade({ valueHundredths: 900 }), revisions: [{ id: 'r' }] }],
         },
       ])
-      // Evaluaciones existentes (para "ya importado").
-      .mockResolvedValueOnce([{ id: 'as-1', moodleGradeItemId: 10 }])
+      // Evaluaciones existentes (para "ya importado"), con su tipo, su tramo y su escala.
+      .mockResolvedValueOnce([EXISTING_ROW])
     prismaMock.gradeRevision.findMany.mockResolvedValue([])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([])
 
     const preview = await buildImportPreview(gradeBook, students, TARGET, prismaMock as any)
     const [item] = preview.items
@@ -377,5 +389,52 @@ describe('buildImportPreview', () => {
     expect(preview.items[0]).toMatchObject({ matched: 2, unmatched: 0 })
     expect(preview.items[0].rows).toBeUndefined()
     expect(prismaMock.assessment.findMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('dice qué clase de ítem es y si sus correcciones se pueden pasar a Moodle', async () => {
+    moodleMocks.report.mockResolvedValue({
+      items: [ITEM, { ...ITEM, id: 11, name: 'Columna a mano', itemType: 'manual', itemModule: null }],
+      grades: [],
+    })
+    prismaMock.assessment.findMany.mockResolvedValueOnce([])
+
+    const preview = await buildImportPreview(gradeBook, students, null, prismaMock as any)
+
+    expect(preview.items.map((i) => [i.itemModule, i.canPushToMoodle])).toEqual([
+      ['assign', true],
+      [null, false],
+    ])
+  })
+
+  it('una ya importada trae su tipo y su tramo, si está bloqueada, y se convierte con su escala', async () => {
+    prismaMock.assessment.findMany
+      .mockResolvedValueOnce([{ id: 'as-1', moodleGradeItemId: 10, createdAt: IMPORTED_AT, grades: [] }])
+      // La evaluación quedó en una escala 1-10 aunque el formulario proponga 1-12.
+      .mockResolvedValueOnce([{ ...EXISTING_ROW, gradingScale: { minValueHundredths: 100, maxValueHundredths: 1000 } }])
+    prismaMock.gradeRevision.findMany.mockResolvedValue([])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([{ periodId: 'p-1', status: 'CLOSED' }])
+
+    const preview = await buildImportPreview(gradeBook, students, TARGET, prismaMock as any)
+    const [item] = preview.items
+
+    expect(item.existing).toEqual({
+      assessmentId: 'as-1',
+      activityTypeId: 'type-escrito',
+      periodId: 'p-1',
+      periodName: '1.er tramo',
+      locked: true,
+    })
+    expect(item.existingAssessmentId).toBe('as-1')
+    // 100/100 en Moodle: 10 en la escala de la evaluación, no 12.
+    expect(item.rows?.find((row) => row.studentId === 's1')?.valueHundredths).toBe(1000)
+  })
+
+  it('una libreta archivada deja bloqueadas todas las ya importadas', async () => {
+    prismaMock.assessment.findMany.mockResolvedValueOnce([EXISTING_ROW])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([])
+
+    const preview = await buildImportPreview({ ...gradeBook, status: 'ARCHIVED' }, students, null, prismaMock as any)
+
+    expect(preview.items[0].existing?.locked).toBe(true)
   })
 })

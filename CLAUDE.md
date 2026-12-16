@@ -285,7 +285,7 @@ docker compose up -d --build auth  # rebuild solo el backend
 > ciclo de antes. Acotado al ciclo elegido daba todo 0 y la variación era el valor mismo (+88,93 p.p.).
 > Sin clases en el período anterior no hay variación (`comparison: null`): nunca contra cero.
 
-> **Las notas viven en `GradeBook*`, no en Moodle.** EduTrack es la fuente de verdad de las calificaciones; Moodle se **importa** y nunca se pisa. Los valores se guardan en centésimos como `Int` (un 8 es `800`), igual que `amountCents` — nunca `Float` ni `Decimal`.
+> **Las notas viven en `GradeBook*`, no en Moodle.** EduTrack es la fuente de verdad de las calificaciones; Moodle se **importa**, y lo único que EduTrack le escribe es la corrección de una nota importada (ver Libreta). Los valores se guardan en centésimos como `Int` (un 8 es `800`), igual que `amountCents` — nunca `Float` ni `Decimal`.
 
 > **El liceo de prueba sigue funcionando después del seed** (`prisma/simulate-liceo.ts`). Sin él,
 > desde el corte de `seed-liceo-basico` nadie marca ni pasa lista, y Asistencia del personal (que
@@ -309,6 +309,7 @@ Módulo: `backend/src/integrations/moodle/`
 - `enrolments.ts` — matriculación manual con ventana temporal (`timestart`/`timeend`)
 - `enrolment-map.ts` — tracking en `MoodleEnrolmentMap` para revocar con seguridad
 - `reconcile.ts` — reconciliación completa: titulares + suplentes + revocación + estudiantes
+- `grade-push.ts` — pase a Moodle de una nota importada que se corrigió en EduTrack (tarea `GRADE_PUSH` de `outbox.ts`)
 - `client.ts` — HTTP + variables de entorno Moodle
 
 Detalle completo: [docs/MOODLE_INTEGRACION.md](docs/MOODLE_INTEGRACION.md)
@@ -501,6 +502,29 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > (`services/gradebook/moodle-import.ts`) no la toca, y al actualizar una nota conserva el comentario.
 > La previsualización (`/moodle/preview?gradingScaleId=`) usa el mismo plan: lo que el docente ve
 > alumno por alumno es lo que se escribe.
+
+> **Al importar de Moodle se elige el tipo de evaluación** (`items[].activityTypeId` en
+> `POST /gradebook/:id/moodle/import`): el tipo decide la columna (Or, Otras, Ev, Prueba), y antes no
+> se elegía y todo caía en Otras. La pantalla lo propone por el nombre y la clase de actividad
+> (`suggestActivityTypeId`, `lib/gradebook/moodle-import.ts`); reimportar con otro tipo la cambia de
+> columna. El tipo tiene que ser global o del propio docente (`ACTIVITY_TYPE_INVALID`). Una actividad
+> ya importada se reimporta con **su** tramo y **su** escala, y el bloqueo por tramo cerrado mira ese
+> tramo: antes, eligiendo un tramo abierto en el formulario, se escribían notas en uno cerrado.
+
+> **Corregir en EduTrack una nota importada la pasa a Moodle** (`saveGrades` →
+> `services/gradebook/moodle-push.ts` → cola `GRADE_PUSH` → `integrations/moodle/grade-push.ts`).
+> Sólo valores («No rindió» y borrar no se pasan), sólo actividades (una columna manual del libro no
+> tiene servicio web) y sólo al **libro de calificaciones**, con `core_grades_update_grades`.
+> **Nunca `mod_assign_save_grade`:** sin la devolución exacta del profesor se la borra (y sus
+> archivos), y ningún servicio la devuelve tal cual está guardada. Lo que escribe la importación no
+> vuelve a Moodle y reimportar sigue sin pisar la corrección. El estado de cada nota
+> (`AssessmentGrade.moodlePushStatus` y su motivo) se ve junto al valor en la libreta. La función
+> tiene que estar en el servicio del token (`scripts/moodle-config-webservices.php`, que se corre a
+> mano en el servidor: el deploy no toca Moodle).
+
+> **Una tarea de la cola de Moodle que se reabre mientras corre vuelve a correr.**
+> `processOutboxOnce` la cierra sólo si sigue con su claim (`lockedAt`): antes quedaba DONE y el
+> cambio que la reabrió (otra corrección de la misma nota, otro dato del usuario) no se sincronizaba.
 
 > **La libreta del docente no promedia.** Es una decisión del liceo, no una omisión: la
 > calificación general del período la decide el docente. El promedio vive en la matriz

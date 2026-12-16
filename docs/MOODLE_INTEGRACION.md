@@ -255,7 +255,8 @@ Los usuarios espejo creados por la integración con `MOODLE_USER_AUTH=oauth2` se
 
 EduTrack es la **fuente de verdad** de las calificaciones: viven en su libreta digital, con
 períodos, cierres, juicios conceptuales, visado y auditoría. Moodle **aporta** las notas de sus
-actividades; nunca al revés. No hay push de vuelta.
+actividades. Lo único que vuelve a Moodle es la **corrección** que se hace en EduTrack de una nota
+importada (ver «Correcciones que vuelven a Moodle»).
 
 El puente offline por planilla `.xlsx` que existía antes (`/admin/grades`) fue dado de baja: no
 persistía nada, era sólo admin y sólo veía tareas `mod_assign` de tipo punto.
@@ -265,8 +266,12 @@ persistía nada, era sólo admin y sólo veía tareas `mod_assign` de tipo punto
 1. `GET /gradebook/:id/moodle/preview` — resuelve el curso Moodle de la libreta con
    `subject-course.ts`, lee el libro de calificaciones y muestra qué traería: los ítems, cuántas
    notas mapean a la cohorte, cuántas no y cuáles ya se importaron antes. **No escribe nada.**
-2. `POST /gradebook/:id/moodle/import` — el docente elige ítems, período y escala destino, y
-   confirma.
+2. `POST /gradebook/:id/moodle/import` — el docente elige las actividades y, para cada una, el
+   **tipo de evaluación** (que decide la columna: Or, Otras, Ev, Prueba), más el tramo y la escala
+   de las nuevas, y confirma. El cuerpo es
+   `{ items: [{ moodleGradeItemId, activityTypeId }], periodId?, gradingScaleId }`: el tramo hace
+   falta sólo si alguna actividad se importa por primera vez. Una ya importada conserva su tramo y
+   su escala; reimportarla con otro tipo la cambia de columna.
 
 ### Reglas
 
@@ -286,6 +291,28 @@ persistía nada, era sólo admin y sólo veía tareas `mod_assign` de tipo punto
 - **Sin Moodle configurado** la libreta funciona igual: el panel se oculta y el endpoint responde
   409.
 
+### Correcciones que vuelven a Moodle
+
+Si alguien corrige en EduTrack una nota importada (el docente, o administración y dirección desde la
+reunión), la nota cambia también en Moodle:
+
+- `saveGrades` deja la nota en `PENDING` (`AssessmentGrade.moodlePushStatus`) y encola una tarea
+  `GRADE_PUSH` por alumno (`services/gradebook/moodle-push.ts`). Dos correcciones seguidas de la
+  misma nota se juntan: se pasa el valor vigente.
+- La cola (`integrations/moodle/grade-push.ts`) busca el ítem en el libro del alumno, convierte la
+  nota a la escala del ítem con la inversa exacta de la importación (`toMoodleRaw`,
+  `services/gradebook/moodle-scale.ts`: lo que se escribe, al reimportar, se lee igual) y la escribe
+  con `core_grades_update_grades`. Si Moodle no responde, reintenta con espera; al final queda
+  `FAILED`.
+- **Va al libro de calificaciones, no a la tarea.** `mod_assign_save_grade` sin la devolución exacta
+  que escribió el profesor se la borra (y sus archivos), y ningún servicio web la devuelve tal cual
+  está guardada. El libro no toca la devolución ni le avisa al alumno; si después el profesor vuelve
+  a calificar en la tarea, gana lo que ponga ahí.
+- **No se pasa** (y la libreta dice por qué, `SKIPPED`): «No rindió» o una nota borrada (en Moodle
+  queda la que tenía), una columna manual del libro (no tiene servicio web), una nota bloqueada o
+  cambiada a mano en el libro de Moodle, un alumno sin cuenta en Moodle.
+- Lo que escribe la importación no vuelve a Moodle, y reimportar sigue sin pisar una corrección.
+
 ### Funciones WS requeridas
 
 El token WS debe tener habilitadas en su *external service*, además de las de sincronización:
@@ -294,8 +321,11 @@ El token WS debe tener habilitadas en su *external service*, además de las de s
   la importación**; con `userid=0` devuelve todos los ítems y todos los alumnos en una llamada.
 - `mod_assign_get_assignments` — listar tareas del curso.
 - `mod_assign_get_grades` — notas de una tarea.
+- `core_grades_update_grades` — **la única escritura de notas**: la corrección de una nota importada.
 
-Si faltan, las llamadas fallan con `webservice_access_exception` (visible como `MOODLE_EXCEPTION`).
+`scripts/moodle-config-webservices.sh` las agrega (es idempotente). Si faltan, las llamadas fallan
+con `webservice_access_exception` (visible como `MOODLE_EXCEPTION`); el pase de una corrección
+reintenta y, al agotar los intentos, la nota queda «No se pudo pasar a Moodle».
 
 ## Tema visual EduTrack
 

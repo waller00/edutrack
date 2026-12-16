@@ -405,6 +405,21 @@ model MoodleSyncTask {
 enum MoodleSyncTaskType {
   USER_UPSERT
   STUDENT_USER_UPSERT
+  /// Corrección hecha en EduTrack de una nota importada de Moodle: se pasa al libro de Moodle
+  /// (`integrations/moodle/grade-push.ts`).
+  GRADE_PUSH
+}
+
+/// Estado del pase a Moodle de una nota importada que se corrigió en EduTrack.
+enum MoodleGradePushStatus {
+  /// En la cola, o reintentando porque Moodle no respondió.
+  PENDING
+  /// Moodle tiene el mismo valor que EduTrack.
+  SYNCED
+  /// No se puede pasar (ítem manual, nota bloqueada en Moodle, "No rindió"…): queda sólo en EduTrack.
+  SKIPPED
+  /// Moodle no respondió después de todos los reintentos.
+  FAILED
 }
 
 enum MoodleSyncStatus {
@@ -2001,6 +2016,12 @@ model AssessmentGrade {
   /// Último valor que trajo la importación desde Moodle. Si `valueHundredths` ya no coincide, la
   /// nota se corrigió en EduTrack y reimportar no la pisa (`services/gradebook/moodle-import.ts`).
   importedValueHundredths Int?
+  /// Pase a Moodle de la última corrección hecha en EduTrack (sólo evaluaciones importadas; ver
+  /// `services/gradebook/moodle-push.ts`). Nulo si nunca hizo falta pasarla.
+  moodlePushStatus  MoodleGradePushStatus?
+  /// Por qué no se pasó, en palabras para la pantalla (SKIPPED, FAILED o el reintento en curso).
+  moodlePushMessage String?
+  moodlePushedAt    DateTime?
 
   gradedByUserId String?
   gradedBy       User?    @relation("AssessmentGradeGradedBy", fields: [gradedByUserId], references: [id], onDelete: SetNull)

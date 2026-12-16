@@ -3,6 +3,7 @@ import { prisma } from "../../db/prisma.js";
 import { isMoodleIntegrationEnabled } from "./client.js";
 import { syncMoodleUserById } from "./users.js";
 import { syncMoodleStudentById } from "./student-users.js";
+import { pushGradeToMoodle } from "./grade-push.js";
 
 /**
  * Outbox persistente para sincronización con Moodle.
@@ -89,7 +90,38 @@ export async function enqueueStudentUserUpsert(studentId: string): Promise<void>
   }
 }
 
-async function runTask(type: MoodleSyncTaskType, payload: unknown): Promise<void> {
+/**
+ * Encola el pase a Moodle de una nota importada que se corrigió en EduTrack. Dos correcciones
+ * seguidas de la misma nota se juntan en una tarea (`dedupeKey`): se pasa el valor vigente al
+ * correr. No bloquea ni lanza: la nota ya quedó guardada y su estado dice que está pendiente.
+ */
+export async function enqueueGradePush(assessmentId: string, studentId: string): Promise<void> {
+  if (!isMoodleIntegrationEnabled()) return;
+  const dedupeKey = `grade:${assessmentId}:${studentId}`;
+  try {
+    await prisma.moodleSyncTask.upsert({
+      where: { dedupeKey },
+      create: { type: "GRADE_PUSH", dedupeKey, payload: { assessmentId, studentId } },
+      // Reabrirla aunque esté corriendo: al terminar no se marca DONE y vuelve a pasar el valor nuevo.
+      update: {
+        status: "PENDING",
+        attempts: 0,
+        lastError: null,
+        runAfter: new Date(),
+        lockedAt: null,
+        payload: { assessmentId, studentId },
+      },
+    });
+    wakeOutboxSoon();
+  } catch (e) {
+    console.error("[moodle] enqueueGradePush falló:", assessmentId, e);
+  }
+}
+
+type RunnableTask = { type: MoodleSyncTaskType; payload: unknown; attempts: number; maxAttempts: number };
+
+async function runTask(task: RunnableTask): Promise<void> {
+  const { type, payload } = task;
   const data = (payload ?? {}) as Record<string, unknown>;
   switch (type) {
     case "USER_UPSERT": {
@@ -102,6 +134,13 @@ async function runTask(type: MoodleSyncTaskType, payload: unknown): Promise<void
       const studentId = String(data.studentId ?? "");
       if (!studentId) throw new Error("MOODLE_TASK_NO_STUDENT_ID");
       await syncMoodleStudentById(studentId);
+      return;
+    }
+    case "GRADE_PUSH": {
+      const assessmentId = String(data.assessmentId ?? "");
+      const studentId = String(data.studentId ?? "");
+      if (!assessmentId || !studentId) throw new Error("MOODLE_TASK_NO_GRADE");
+      await pushGradeToMoodle({ assessmentId, studentId }, { attempt: task.attempts + 1, maxAttempts: task.maxAttempts });
       return;
     }
     default:
@@ -125,25 +164,30 @@ export async function processOutboxOnce(limit = 20): Promise<number> {
   let processed = 0;
   for (const task of due) {
     // Claim atómico: sólo procede si seguía libre.
+    const claimedAt = new Date();
     const claim = await prisma.moodleSyncTask.updateMany({
       where: { id: task.id, lockedAt: null },
-      data: { lockedAt: new Date() },
+      data: { lockedAt: claimedAt },
     });
     if (claim.count === 0) continue;
 
     processed += 1;
+    // El cierre exige que la tarea siga con este claim. Si se reabrió mientras corría (el dato
+    // cambió otra vez: otra corrección de la misma nota), queda PENDING y vuelve a correr; antes
+    // quedaba DONE y el cambio nuevo no se sincronizaba nunca.
+    const stillClaimed = { id: task.id, lockedAt: claimedAt };
     try {
-      await runTask(task.type, task.payload);
-      await prisma.moodleSyncTask.update({
-        where: { id: task.id },
+      await runTask(task);
+      await prisma.moodleSyncTask.updateMany({
+        where: stillClaimed,
         data: { status: "DONE", attempts: task.attempts + 1, lastError: null, lockedAt: null },
       });
     } catch (e) {
       const attempts = task.attempts + 1;
       const exhausted = attempts >= task.maxAttempts;
       const message = e instanceof Error ? e.message : String(e);
-      await prisma.moodleSyncTask.update({
-        where: { id: task.id },
+      await prisma.moodleSyncTask.updateMany({
+        where: stillClaimed,
         data: {
           status: exhausted ? "FAILED" : "PENDING",
           attempts,

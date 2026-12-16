@@ -489,3 +489,92 @@ describe('<EvaluationsBoard /> no ofrece lo que después falla', () => {
   })
 })
 
+
+describe('<EvaluationsBoard /> notas que vinieron de Moodle', () => {
+  const imported = {
+    id: 'scratch',
+    periodId: 'p1',
+    period: null,
+    date: '2026-04-10',
+    title: 'Algoritmos en Scratch',
+    scope: 'GROUP',
+    source: 'MOODLE_IMPORT',
+    activityType: null,
+    gradingScale: EMS_SCALE,
+  }
+  const gradeOf = (moodlePush: unknown) => ({
+    assessmentId: 'scratch',
+    studentId: 's1',
+    valueHundredths: 900,
+    isAbsent: false,
+    comment: null,
+    gradedAt: '2026-04-10T15:00:00.000Z',
+    gradedByName: 'Jorge',
+    moodlePush,
+  })
+
+  it('el detalle marca la evaluación de Moodle y dice si la corrección ya está allá', async () => {
+    respond({ assessments: [imported], grades: [gradeOf({ status: 'SKIPPED', message: 'En Moodle esa nota está bloqueada.' })] })
+    const user = userEvent.setup()
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+
+    await user.click(await screen.findByRole('button', { name: /Mostrar detalle/ }))
+    expect(screen.getByText('De Moodle')).toBeInTheDocument()
+    expect(screen.getByText('Sólo en EduTrack')).toBeInTheDocument()
+    expect(screen.getByText('En Moodle esa nota está bloqueada.')).toBeInTheDocument()
+  })
+
+  it('una pasada a Moodle lo dice sin motivo', async () => {
+    respond({ assessments: [imported], grades: [gradeOf({ status: 'SYNCED', message: null })] })
+    const user = userEvent.setup()
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+
+    await user.click(await screen.findByRole('button', { name: /Mostrar detalle/ }))
+    expect(screen.getByText('También en Moodle')).toBeInTheDocument()
+  })
+
+  it('al editarla avisa que el cambio también va a Moodle', async () => {
+    respond({ assessments: [imported], grades: [gradeOf(null)] })
+    const user = userEvent.setup()
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+
+    await user.click(await screen.findByRole('button', { name: /Mostrar detalle/ }))
+    await user.click(screen.getByRole('button', { name: 'Editar calificación' }))
+    expect(screen.getByText(/Viene de Moodle\. Si cambiás la nota, también cambia en Moodle/)).toBeInTheDocument()
+  })
+
+  it('al borrarla avisa que en Moodle queda la que tenía', async () => {
+    respond({ assessments: [imported], grades: [gradeOf(null)] })
+    const confirm = vi.spyOn(globalThis, 'confirm').mockReturnValue(false)
+    const user = userEvent.setup()
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+
+    await user.click(await screen.findByRole('button', { name: /Mostrar detalle/ }))
+    await user.click(screen.getByRole('button', { name: 'Borrar calificación' }))
+    expect(confirm).toHaveBeenCalledWith('¿Borrar esta calificación? En Moodle queda la nota que tenía.')
+    confirm.mockRestore()
+  })
+
+  it('una evaluación cargada en EduTrack no se marca de Moodle', async () => {
+    respond({ assessments: [{ ...imported, source: 'MANUAL' }], grades: [gradeOf(null)] })
+    const user = userEvent.setup()
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+
+    await user.click(await screen.findByRole('button', { name: /Mostrar detalle/ }))
+    expect(screen.queryByText('De Moodle')).not.toBeInTheDocument()
+  })
+
+  it('mientras una corrección se está pasando, vuelve a mirar el tablero sin el «cargando»', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    respond({ assessments: [imported], grades: [gradeOf({ status: 'PENDING', message: null })] })
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+    await screen.findByRole('button', { name: /Mostrar detalle/ })
+    const boards = () => apiMock.mock.calls.filter(([path]) => String(path).includes('/grades-board')).length
+    expect(boards()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(4100)
+
+    await waitFor(() => expect(boards()).toBe(2))
+    vi.useRealTimers()
+  })
+})

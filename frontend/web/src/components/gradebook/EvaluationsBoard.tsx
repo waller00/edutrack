@@ -23,12 +23,7 @@ import { useOptionalAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
 import { useStudentPhoto } from '@/lib/hooks/useStudentPhoto'
 import { formatHundredths } from '@/lib/academic-config/grade-value'
-import {
-  ACTIVITY_CATEGORY_ORDER,
-  ACTIVITY_CATEGORY_TITLE,
-  activityCategory,
-  type ActivityCategory,
-} from '@/lib/gradebook/activity-category'
+import { activityCategory, type ActivityCategory } from '@/lib/gradebook/activity-category'
 import {
   gradablePeriods,
   mergePeriodGrade,
@@ -52,6 +47,8 @@ import StudentBadges, { type StudentBadgeFocus } from '@/components/libreta/Stud
 import StudentSheet from '@/components/libreta/StudentSheet'
 import StudentCombobox from '@/components/forms/StudentCombobox'
 import MoodleImportPanel from './MoodleImportPanel'
+import ActivityTypeOptions from './ActivityTypeOptions'
+import MoodlePushNote, { MoodleEditNote, MoodleSourceChip, deleteGradeQuestion, type MoodlePush } from './MoodlePushNote'
 import AssessmentsPanel from './AssessmentsPanel'
 import PeriodBlock, { type BlockLevel, type PeriodGradePatch } from './PeriodBlock'
 import { SubjectAttendanceTotal } from './SubjectAttendance'
@@ -81,25 +78,6 @@ type AddPreset = { periodId?: string; category?: ActivityCategory }
 function firstTypeOf(activityTypes: ActivityType[], category: ActivityCategory | undefined): string {
   const match = category ? activityTypes.find((t) => activityCategory(t) === category) : undefined
   return match?.id ?? activityTypes[0]?.id ?? ''
-}
-
-/** Tipos agrupados por columna (Or / Otras / Ev / Prueba), como están en la planilla. */
-function ActivityTypeOptions({ activityTypes }: { activityTypes: ActivityType[] }) {
-  return (
-    <>
-      {ACTIVITY_CATEGORY_ORDER.map((category) => {
-        const types = activityTypes.filter((t) => activityCategory(t) === category)
-        if (types.length === 0) return null
-        return (
-          <optgroup key={category} label={ACTIVITY_CATEGORY_TITLE[category]}>
-            {types.map((t) => (
-              <option key={t.id} value={t.id}>{t.name}</option>
-            ))}
-          </optgroup>
-        )
-      })}
-    </>
-  )
 }
 
 /**
@@ -142,6 +120,8 @@ type BoardAssessment = {
   title: string
   /** `INDIVIDUAL`: nota suelta de un alumno, creada desde su carta. */
   scope?: 'GROUP' | 'INDIVIDUAL'
+  /** `MOODLE_IMPORT`: vino de Moodle, y corregir una nota la pasa también a Moodle. */
+  source?: 'MANUAL' | 'MOODLE_IMPORT'
   activityType: { id: string; code: string; name: string; category?: string | null } | null
   gradingScale: (Partial<GradeRange> & { id: string; name: string; kind: string; decimals: number }) | null
   /** Quién la cargó; `isSubstitute` si fue un suplente de esta libreta. */
@@ -165,6 +145,8 @@ type BoardGrade = {
   comment: string | null
   gradedAt: string
   gradedByName: string | null
+  /** Sólo en las importadas que se corrigieron acá: si la corrección ya está en Moodle. */
+  moodlePush?: MoodlePush | null
 }
 
 type PeriodState = { periodId: string; status: 'OPEN' | 'CLOSED' | 'REOPENED'; canEdit: boolean }
@@ -783,6 +765,7 @@ function EditGradeForm({
           la nota de este alumno.
         </p>
       )}
+      <MoodleEditNote assessment={row.assessment} />
       <div className="grid gap-2 sm:grid-cols-2">
         {individual && (
           <>
@@ -885,7 +868,7 @@ function StudentDetailPanel({
   }, [rows, typeApplied, commentApplied])
 
   async function removeRow(row: StudentGradeRow) {
-    if (!globalThis.confirm('¿Borrar esta calificación?')) return
+    if (!globalThis.confirm(deleteGradeQuestion(row.assessment))) return
     setBusyKey(`${row.assessmentId}-${row.studentId}`)
     setError(null)
     try {
@@ -1029,11 +1012,13 @@ function StudentDetailPanel({
                           Suplente: {substituteNameOf(row.assessment)}
                         </span>
                       )}
+                      <MoodleSourceChip assessment={row.assessment} />
                     </td>
                     <td className="px-3 py-1.5 tabular-nums text-slate-900">
                       {row.isAbsent
                         ? 'Ausente'
                         : formatHundredths(row.valueHundredths, row.assessment.gradingScale?.decimals ?? decimals)}
+                      <MoodlePushNote push={row.moodlePush} />
                     </td>
                     <td className="max-w-xs truncate px-3 py-1.5 text-slate-600" title={row.comment || row.assessment.title}>
                       {row.comment || row.assessment.title}
@@ -1354,6 +1339,30 @@ function StudentCard({
   )
 }
 
+/**
+ * Una corrección de una nota de Moodle se pasa en segundos. Mientras alguna esté «pasándose», el
+ * tablero se vuelve a pedir (sin el «cargando») cada 4 s, hasta tres veces por carga: `checks` lo
+ * pone en cero cada carga.
+ */
+function useMoodlePushRefresh(
+  gradeBookId: string,
+  board: BoardResponse | null,
+  setBoard: (board: BoardResponse) => void,
+  checks: { current: number },
+) {
+  const pending = useMemo(() => (board?.grades ?? []).some((grade) => grade.moodlePush?.status === 'PENDING'), [board])
+  useEffect(() => {
+    if (!pending || checks.current >= 3) return
+    const timer = setTimeout(() => {
+      checks.current += 1
+      void api<BoardResponse>(`/gradebook/${gradeBookId}/grades-board`)
+        .then(setBoard)
+        .catch(() => undefined)
+    }, 4000)
+    return () => clearTimeout(timer)
+  }, [board, pending, gradeBookId, setBoard, checks])
+}
+
 export default function EvaluationsBoard({
   gradeBookId,
   detail,
@@ -1392,8 +1401,12 @@ export default function EvaluationsBoard({
   )
   const libretaLabel = useMemo(() => libretaCode(detail), [detail])
 
+  // Cuántas veces se volvió a mirar el pase a Moodle desde la última carga (`useMoodlePushRefresh`).
+  const pushChecks = useRef(0)
+
   const load = useCallback(async () => {
     setLoading(true)
+    pushChecks.current = 0
     try {
       const [boardRes, opts] = await Promise.all([
         api<BoardResponse>(`/gradebook/${gradeBookId}/grades-board`),
@@ -1412,6 +1425,8 @@ export default function EvaluationsBoard({
   useEffect(() => {
     void load()
   }, [load])
+
+  useMoodlePushRefresh(gradeBookId, board, setBoard, pushChecks)
 
   // Las inasistencias en la asignatura salen del pase de lista: se piden una vez, no después de
   // cada nota. Son del titular (al suplente no se le piden), y si fallan la carta se muestra igual.
@@ -1752,8 +1767,9 @@ export default function EvaluationsBoard({
           <div className="mt-3">
             <MoodleImportPanel
               gradeBookId={gradeBookId}
-              periods={gradablePeriods(options.periods)}
+              periods={openTramos(gradablePeriods(options.periods), board?.periodStates)}
               scales={options.scales}
+              activityTypes={options.activityTypes}
               defaultScaleId={options.periodScale?.id}
               onImported={() => void load()}
             />

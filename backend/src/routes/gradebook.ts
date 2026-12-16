@@ -1349,6 +1349,7 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
           date: true,
           title: true,
           scope: true,
+          source: true,
           createdBy: { select: { id: true, name: true, firstName: true, lastName: true } },
           activityType: { select: { id: true, code: true, name: true, category: true } },
           gradingScale: {
@@ -1368,6 +1369,8 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
           comment: true,
           gradedAt: true,
           gradedBy: { select: { name: true, firstName: true, lastName: true } },
+          moodlePushStatus: true,
+          moodlePushMessage: true,
         },
       }),
       prisma.academicPeriod.findMany({
@@ -1439,6 +1442,8 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
         date: row.date.toISOString().slice(0, 10),
         title: row.title,
         scope: row.scope,
+        // `MOODLE_IMPORT`: vino de Moodle, y corregir una nota la pasa también a Moodle.
+        source: row.source,
         activityType: row.activityType,
         gradingScale: row.gradingScale,
         ...writeOf(row),
@@ -1462,6 +1467,8 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
           row.gradedBy?.name ||
           [row.gradedBy?.firstName, row.gradedBy?.lastName].filter(Boolean).join(' ') ||
           null,
+        // Sólo en las importadas que se corrigieron acá: si la corrección ya está en Moodle.
+        moodlePush: row.moodlePushStatus ? { status: row.moodlePushStatus, message: row.moodlePushMessage } : null,
       })),
     })
   } catch (error) {
@@ -3030,11 +3037,21 @@ r.get('/:id/history', requirePermission('gradebook.read'), async (req: any, res)
 
 // ─── Importación desde Moodle ───────────────────────────────────────────────
 
+const importItemSchema = z.object({
+  moodleGradeItemId: z.number().int(),
+  /** Tipo de evaluación: define la columna (Or, Otras, Ev, Prueba). `null` la deja sin tipo. */
+  activityTypeId: z.string().uuid().nullish(),
+})
+
 const importSchema = z.object({
-  moodleGradeItemIds: z.array(z.number().int()).min(1).max(50),
-  periodId: z.string().uuid(),
+  items: z.array(importItemSchema).min(1).max(50),
+  /** Tramo de las actividades nuevas: las ya importadas quedan en el suyo. */
+  periodId: z.string().uuid().nullish(),
+  /** Escala de las actividades nuevas: las ya importadas conservan la suya. */
   gradingScaleId: z.string().uuid(),
 })
+
+type ImportItemRequest = { moodleGradeItemId: number; activityTypeId?: string | null }
 
 const previewQuerySchema = z.object({ gradingScaleId: z.string().uuid().optional() })
 
@@ -3078,6 +3095,7 @@ function gradeBookRefOf(row: any) {
     subjectId: row.subjectId,
     orientationId: row.orientationId,
     courseOrientationId: row.courseOrientationId,
+    status: row.status,
   }
 }
 
@@ -3120,6 +3138,127 @@ r.get('/:id/moodle/preview', requirePermission('gradebook.grade'), async (req: a
   }
 })
 
+/** Lo que se necesita de la evaluación que un ítem ya generó (aunque esté borrada: se revive). */
+const IMPORTED_ROW_SELECT = {
+  id: true,
+  title: true,
+  deletedAt: true,
+  periodId: true,
+  gradingScaleId: true,
+  activityTypeId: true,
+} as const
+
+type ImportedRow = {
+  id: string
+  title: string
+  deletedAt: Date | null
+  periodId: string
+  gradingScaleId: string
+  activityTypeId: string | null
+}
+
+/** La evaluación que generó cada ítem, si se importó antes. La clave única hace una por ítem. */
+async function loadImportedRows(gradeBookId: string, itemIds: readonly number[]): Promise<Map<number, ImportedRow>> {
+  const rows = await Promise.all(
+    itemIds.map((moodleGradeItemId) =>
+      prisma.assessment.findUnique({
+        where: { gradeBookId_moodleGradeItemId: { gradeBookId, moodleGradeItemId } },
+        select: IMPORTED_ROW_SELECT,
+      }),
+    ),
+  )
+  const byItem = new Map<number, ImportedRow>()
+  rows.forEach((row, index) => {
+    if (row) byItem.set(itemIds[index], row)
+  })
+  return byItem
+}
+
+/**
+ * Los tipos elegidos tienen que estar activos y ser del catálogo o del propio docente: los mismos
+ * que le ofrece `GET /:id/options`. Un tipo de otro docente no se cuela por la importación.
+ */
+async function hasUnusableActivityType(items: readonly ImportItemRequest[], userId: string): Promise<boolean> {
+  const ids = [...new Set(items.map((item) => item.activityTypeId).filter((id): id is string => Boolean(id)))]
+  if (ids.length === 0) return false
+  const usable = await prisma.activityType.findMany({
+    where: { id: { in: ids }, isActive: true, OR: [{ scope: 'GLOBAL' }, { scope: 'TEACHER', ownerUserId: userId }] },
+    select: { id: true },
+  })
+  return usable.length !== ids.length
+}
+
+type ImportRejection = { status: number; body: { message: string; code: string } }
+
+function blockRejection(block: 'CLOSED' | 'ARCHIVED', existing: ImportedRow | undefined): ImportRejection {
+  const code = block === 'CLOSED' ? 'PERIOD_CLOSED' : 'ARCHIVED'
+  const message =
+    code === 'PERIOD_CLOSED' && existing
+      ? `«${existing.title}» está en un tramo cerrado: no se puede reimportar.`
+      : GRADE_BLOCK_MESSAGES[code]
+  return { status: 409, body: { message, code } }
+}
+
+/**
+ * El tramo de la evaluación que el ítem ya generó, si sigue viva. Una borrada se revive en el tramo
+ * que se elige ahora: la pantalla la muestra como nueva y pide tramo.
+ */
+function livePeriodOf(existing: ImportedRow | undefined): string | null {
+  return existing && !existing.deletedAt ? existing.periodId : null
+}
+
+/**
+ * Dónde cae cada ítem: en el tramo de la evaluación que ya generó o, si es nuevo, en el elegido. El
+ * bloqueo por tramo cerrado se mira con ese tramo: antes se miraba siempre el elegido, y reimportar
+ * eligiendo un tramo abierto escribía notas en una evaluación de un tramo cerrado.
+ */
+async function checkImportPeriods(params: {
+  row: any
+  periodId: string | null
+  itemIds: readonly number[]
+  existing: ReadonlyMap<number, ImportedRow>
+}): Promise<ImportRejection | null> {
+  if (params.itemIds.some((id) => !livePeriodOf(params.existing.get(id)))) {
+    if (!params.periodId) {
+      return {
+        status: 400,
+        body: { message: 'Elegí el tramo para las actividades que se importan por primera vez.', code: 'PERIOD_REQUIRED' },
+      }
+    }
+    // Las notas de Moodle son evaluaciones: sólo entran en un tramo del ciclo de la libreta.
+    const fitError = await assertPeriodFitsGradeBook(params.periodId, params.row)
+    if (fitError) return { status: 400, body: fitError }
+  }
+
+  // Un período cerrado no se toca ni siquiera desde Moodle: se avisa y no se fuerza.
+  const periodOf = (itemId: number) => livePeriodOf(params.existing.get(itemId)) ?? params.periodId!
+  const blocks = new Map<string, 'CLOSED' | 'ARCHIVED' | null>()
+  for (const periodId of new Set(params.itemIds.map(periodOf))) {
+    const state = await prisma.gradeBookPeriod.findUnique({
+      where: { gradeBookId_periodId: { gradeBookId: params.row.id, periodId } },
+      select: { status: true },
+    })
+    blocks.set(periodId, periodWriteBlock({ periodStatus: state?.status ?? null, gradeBookStatus: params.row.status }))
+  }
+  const blockedItem = params.itemIds.find((id) => blocks.get(periodOf(id)))
+  if (blockedItem === undefined) return null
+  return blockRejection(blocks.get(periodOf(blockedItem))!, params.existing.get(blockedItem))
+}
+
+type ScaleWithRange = Extract<Awaited<ReturnType<typeof loadScaleWithRange>>, { scale: unknown }>['scale']
+
+/** La escala de cada ítem: la que ya tiene su evaluación o, si es nuevo, la elegida. */
+async function loadImportScales(chosenId: string, existing: ReadonlyMap<number, ImportedRow>) {
+  const ids = new Set([chosenId, ...[...existing.values()].map((row) => row.gradingScaleId)])
+  const scales = new Map<string, ScaleWithRange>()
+  for (const id of ids) {
+    const loaded = await loadScaleWithRange(id)
+    if ('error' in loaded) return { error: loaded.error } as const
+    scales.set(id, loaded.scale)
+  }
+  return { scales } as const
+}
+
 /**
  * Crea o actualiza la evaluación de un ítem de Moodle.
  *
@@ -3129,37 +3268,154 @@ r.get('/:id/moodle/preview', requirePermission('gradebook.grade'), async (req: a
 async function upsertImportedAssessment(params: {
   gradeBookId: string
   item: { id: number; name: string }
-  periodId: string
+  periodId: string | null
   gradingScaleId: string
+  /** `undefined`: no se eligió y no se toca; `null`: sin tipo. */
+  activityTypeId: string | null | undefined
   userId: string
-}) {
-  const existing = await prisma.assessment.findUnique({
-    where: {
-      gradeBookId_moodleGradeItemId: {
-        gradeBookId: params.gradeBookId,
-        moodleGradeItemId: params.item.id,
-      },
-    },
-  })
+  existing: ImportedRow | null
+}): Promise<ImportedRow> {
+  const { existing } = params
   if (existing) {
-    // El período y la escala no se pisan: pudo haberlos movido el docente después de importar.
+    // El período y la escala no se pisan: pudo haberlos movido el docente después de importar. El
+    // tipo sí: elegir otro al reimportar es la forma de pasarla de columna. Una borrada se revive en
+    // el tramo elegido ahora, que es lo que la pantalla pidió.
+    const data: { deletedAt?: null; periodId?: string; activityTypeId?: string | null } = {}
     if (existing.deletedAt) {
-      return prisma.assessment.update({ where: { id: existing.id }, data: { deletedAt: null } })
+      data.deletedAt = null
+      if (params.periodId) data.periodId = params.periodId
     }
-    return existing
+    if (params.activityTypeId !== undefined && params.activityTypeId !== existing.activityTypeId) {
+      data.activityTypeId = params.activityTypeId
+    }
+    if (Object.keys(data).length === 0) return existing
+    return prisma.assessment.update({ where: { id: existing.id }, data, select: IMPORTED_ROW_SELECT })
   }
   return prisma.assessment.create({
     data: {
       gradeBookId: params.gradeBookId,
-      periodId: params.periodId,
+      periodId: params.periodId!,
       date: new Date(),
       title: params.item.name,
       gradingScaleId: params.gradingScaleId,
+      activityTypeId: params.activityTypeId ?? null,
       source: 'MOODLE_IMPORT',
       moodleGradeItemId: params.item.id,
       createdByUserId: params.userId,
     },
+    select: IMPORTED_ROW_SELECT,
   })
+}
+
+type ImportRun = {
+  gradeBookId: string
+  periodId: string | null
+  userId: string
+  report: Awaited<ReturnType<typeof loadMoodleReport>>['report']
+  students: Awaited<ReturnType<typeof rosterOf>>
+  rosterIds: ReadonlySet<string>
+  studentByMoodleUser: ReadonlyMap<number, string>
+  imported: Awaited<ReturnType<typeof loadImportedAssessments>>
+  existing: ReadonlyMap<number, ImportedRow>
+  scales: ReadonlyMap<string, ScaleWithRange>
+  chosenScaleId: string
+  typeByItem: ReadonlyMap<number, string | null | undefined>
+}
+
+/** Importa un ítem: su evaluación (con el tipo elegido) y las notas que no se corrigieron en la libreta. */
+async function importMoodleItem(item: MoodleGradeItemRow, run: ImportRun) {
+  const existing = run.existing.get(item.id) ?? null
+  const scale = run.scales.get(existing?.gradingScaleId ?? run.chosenScaleId)!
+  const plan = buildImportPlan({
+    item,
+    grades: run.report.grades,
+    studentByMoodleUser: run.studentByMoodleUser,
+    rosterStudentIds: run.rosterIds,
+    target: { minHundredths: scale.minValueHundredths, maxHundredths: scale.maxValueHundredths },
+    current: run.imported.get(item.id),
+  })
+  const assessment = await upsertImportedAssessment({
+    gradeBookId: run.gradeBookId,
+    item,
+    periodId: run.periodId,
+    gradingScaleId: scale.id,
+    activityTypeId: run.typeByItem.get(item.id),
+    userId: run.userId,
+    existing,
+  })
+
+  const saved = plan.entries.length
+    ? await saveGrades({
+        assessmentId: assessment.id,
+        entries: plan.entries,
+        roster: run.students,
+        scale: {
+          id: scale.id,
+          kind: scale.kind,
+          minValueHundredths: scale.minValueHundredths,
+          maxValueHundredths: scale.maxValueHundredths,
+          levels: scale.levels,
+        },
+        actorUserId: run.userId,
+        // Reimportar deja revisión con este origen: se puede rastrear qué nota vino de Moodle.
+        origin: 'MOODLE_IMPORT',
+        reason: `Importado desde Moodle (ítem ${item.id})`,
+      })
+    : { created: 0, updated: 0, unchanged: 0, revisions: 0 }
+
+  return {
+    moodleGradeItemId: item.id,
+    name: item.name,
+    assessmentId: assessment.id,
+    activityTypeId: assessment.activityTypeId ?? null,
+    typeChanged: existing !== null && assessment.activityTypeId !== existing.activityTypeId,
+    skippedUnmatched: plan.skippedUnmatched,
+    skippedNoRange: plan.skippedNoRange,
+    skippedEditedInEduTrack: plan.skippedEditedInEduTrack,
+    ...saved,
+  }
+}
+
+type MoodleGradeItemRow = Awaited<ReturnType<typeof loadMoodleReport>>['report']['items'][number]
+
+type ImportRequest = { items?: ImportItemRequest[]; periodId?: string | null; gradingScaleId: string }
+
+type PreparedImport = {
+  typeByItem: Map<number, string | null | undefined>
+  itemIds: number[]
+  periodId: string | null
+  existing: Map<number, ImportedRow>
+  scales: Map<string, ScaleWithRange>
+}
+
+/** Todo lo que se valida antes de ir a Moodle: los tipos elegidos, los tramos y las escalas. */
+async function prepareImport(
+  data: ImportRequest,
+  row: any,
+  userId: string,
+): Promise<{ rejection: ImportRejection } | { prepared: PreparedImport }> {
+  const items = data.items ?? []
+  if (await hasUnusableActivityType(items, userId)) {
+    return {
+      rejection: { status: 400, body: { message: 'El tipo de evaluación elegido no está disponible.', code: 'ACTIVITY_TYPE_INVALID' } },
+    }
+  }
+  const typeByItem = requestedItems(items)
+  const itemIds = [...typeByItem.keys()]
+  const periodId = data.periodId ?? null
+  const existing = await loadImportedRows(row.id, itemIds)
+  const rejection = await checkImportPeriods({ row, periodId, itemIds, existing })
+  if (rejection) return { rejection }
+  const loaded = await loadImportScales(data.gradingScaleId, existing)
+  if ('error' in loaded) return { rejection: { status: 400, body: loaded.error } }
+  return { prepared: { typeByItem, itemIds, periodId, existing, scales: loaded.scales } }
+}
+
+/** Un ítem por id: si llega repetido, vale el último tipo elegido. */
+function requestedItems(items: readonly ImportItemRequest[]): Map<number, string | null | undefined> {
+  const byItem = new Map<number, string | null | undefined>()
+  for (const item of items) byItem.set(item.moodleGradeItemId, item.activityTypeId)
+  return byItem
 }
 
 r.post('/:id/moodle/import', requirePermission('gradebook.grade'), async (req: any, res) => {
@@ -3173,83 +3429,32 @@ r.post('/:id/moodle/import', requirePermission('gradebook.grade'), async (req: a
       return res.status(403).json({ message: GRADE_BLOCK_MESSAGES.NOT_ASSIGNED, code: 'NOT_ASSIGNED' })
     }
 
-    // Las notas de Moodle son evaluaciones: sólo entran en un tramo del ciclo de la libreta.
-    const periodError = await assertPeriodFitsGradeBook(parsed.data.periodId, ctx.row)
-    if (periodError) return res.status(400).json(periodError)
-
-    // Un período cerrado no se toca ni siquiera desde Moodle: se avisa y no se fuerza.
-    const state = await prisma.gradeBookPeriod.findUnique({
-      where: { gradeBookId_periodId: { gradeBookId: ctx.row.id, periodId: parsed.data.periodId } },
-      select: { status: true },
-    })
-    const block = periodWriteBlock({
-      periodStatus: state?.status ?? null,
-      gradeBookStatus: ctx.row.status,
-    })
-    if (block) {
-      const code = block === 'CLOSED' ? 'PERIOD_CLOSED' : 'ARCHIVED'
-      return res.status(409).json({ message: GRADE_BLOCK_MESSAGES[code], code })
-    }
-
-    const loaded = await loadScaleWithRange(parsed.data.gradingScaleId)
-    if ('error' in loaded) return res.status(400).json(loaded.error)
-    const { scale } = loaded
+    const userId = req.user?.id ?? req.user?.sub
+    const prep = await prepareImport(parsed.data as ImportRequest, ctx.row, userId)
+    if ('rejection' in prep) return res.status(prep.rejection.status).json(prep.rejection.body)
+    const { prepared } = prep
 
     const gradeBook = gradeBookRefOf(ctx.row)
     const [{ report }, students] = await Promise.all([loadMoodleReport(gradeBook), rosterOf(ctx.row)])
-    const rosterIds = new Set(students.map((s) => s.studentId))
-    const studentByMoodleUser = await mapMoodleUsersToStudents(report.grades)
-    const wanted = new Set(parsed.data.moodleGradeItemIds ?? [])
-    const userId = req.user?.id ?? req.user?.sub
-    // Lo que ya se importó antes: la nota que alguien corrigió en la libreta no se pisa.
-    const imported = await loadImportedAssessments(ctx.row.id, [...wanted])
+    const run: ImportRun = {
+      gradeBookId: ctx.row.id,
+      periodId: prepared.periodId,
+      userId,
+      report,
+      students,
+      rosterIds: new Set(students.map((s) => s.studentId)),
+      studentByMoodleUser: await mapMoodleUsersToStudents(report.grades),
+      // Lo que ya se importó antes: la nota que alguien corrigió en la libreta no se pisa.
+      imported: await loadImportedAssessments(ctx.row.id, prepared.itemIds),
+      existing: prepared.existing,
+      scales: prepared.scales,
+      chosenScaleId: parsed.data.gradingScaleId,
+      typeByItem: prepared.typeByItem,
+    }
 
     const results = []
-    for (const item of report.items.filter((i) => wanted.has(i.id))) {
-      const plan = buildImportPlan({
-        item,
-        grades: report.grades,
-        studentByMoodleUser,
-        rosterStudentIds: rosterIds,
-        target: { minHundredths: scale.minValueHundredths, maxHundredths: scale.maxValueHundredths },
-        current: imported.get(item.id),
-      })
-      const assessment = await upsertImportedAssessment({
-        gradeBookId: ctx.row.id,
-        item,
-        periodId: parsed.data.periodId,
-        gradingScaleId: scale.id,
-        userId,
-      })
-
-      const saved = plan.entries.length
-        ? await saveGrades({
-            assessmentId: assessment.id,
-            entries: plan.entries,
-            roster: students,
-            scale: {
-              id: scale.id,
-              kind: scale.kind,
-              minValueHundredths: scale.minValueHundredths,
-              maxValueHundredths: scale.maxValueHundredths,
-              levels: scale.levels,
-            },
-            actorUserId: userId,
-            // Reimportar deja revisión con este origen: se puede rastrear qué nota vino de Moodle.
-            origin: 'MOODLE_IMPORT',
-            reason: `Importado desde Moodle (ítem ${item.id})`,
-          })
-        : { created: 0, updated: 0, unchanged: 0, revisions: 0 }
-
-      results.push({
-        moodleGradeItemId: item.id,
-        name: item.name,
-        assessmentId: assessment.id,
-        skippedUnmatched: plan.skippedUnmatched,
-        skippedNoRange: plan.skippedNoRange,
-        skippedEditedInEduTrack: plan.skippedEditedInEduTrack,
-        ...saved,
-      })
+    for (const item of report.items.filter((i) => prepared.typeByItem.has(i.id))) {
+      results.push(await importMoodleItem(item, run))
     }
 
     await recordAuditEventNow({
@@ -3258,7 +3463,7 @@ r.post('/:id/moodle/import', requirePermission('gradebook.grade'), async (req: a
       req,
       entityType: 'GradeBook',
       entityId: ctx.row.id,
-      metadata: { periodId: parsed.data.periodId, items: results } as never,
+      metadata: { periodId: prepared.periodId, items: results } as never,
     })
 
     return res.json({ data: results })

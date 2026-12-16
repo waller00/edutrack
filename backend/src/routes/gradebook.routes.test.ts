@@ -1172,7 +1172,8 @@ function readyForImport(periodStatus: string | null = null) {
   prismaMock.assessment.findUnique.mockResolvedValue(null)
   prismaMock.assessment.findMany.mockResolvedValue([])
   prismaMock.gradeRevision.findMany.mockResolvedValue([])
-  prismaMock.assessment.create.mockResolvedValue({ id: ASSESSMENT_ID })
+  prismaMock.assessment.create.mockResolvedValue({ id: ASSESSMENT_ID, activityTypeId: TYPE_ID })
+  prismaMock.activityType.findMany.mockResolvedValue([{ id: TYPE_ID }])
   rosterMock.mockResolvedValue([
     { studentId: STUDENT_A, studentEnrollmentId: 'e1', firstName: 'Ana', lastName: 'B', documentId: null },
   ])
@@ -1186,7 +1187,25 @@ function readyForImport(periodStatus: string | null = null) {
   saveGradesMock.mockResolvedValue({ created: 1, updated: 0, unchanged: 0, revisions: 0 })
 }
 
-const importBody = { moodleGradeItemIds: [10], periodId: PERIOD_ID, gradingScaleId: SCALE_ID }
+const TYPE_ID = '66666666-6666-4666-8666-666666666666'
+const OTHER_PERIOD_ID = '77777777-7777-4777-8777-777777777777'
+const OTHER_SCALE_ID = '88888888-8888-4888-8888-888888888888'
+
+const importBody = {
+  items: [{ moodleGradeItemId: 10, activityTypeId: TYPE_ID }],
+  periodId: PERIOD_ID,
+  gradingScaleId: SCALE_ID,
+}
+
+/** La evaluación que el ítem 10 ya generó: está en su tramo, con su escala y sin tipo. */
+const IMPORTED_ROW = {
+  id: ASSESSMENT_ID,
+  title: 'Parcial 1',
+  deletedAt: null,
+  periodId: PERIOD_ID,
+  gradingScaleId: SCALE_ID,
+  activityTypeId: null,
+}
 
 describe('GET /:id/moodle/preview', () => {
   it('devuelve lo que traería sin escribir nada', async () => {
@@ -1281,7 +1300,7 @@ describe('POST /:id/moodle/import', () => {
 
   it('reimportar no pisa la nota que el docente corrigió en la libreta', async () => {
     readyForImport()
-    prismaMock.assessment.findUnique.mockResolvedValue({ id: ASSESSMENT_ID, deletedAt: null })
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, activityTypeId: TYPE_ID })
     // Moodle trajo un 8; el docente lo cambió por un 9 en EduTrack.
     prismaMock.assessment.findMany.mockResolvedValue([
       {
@@ -1313,7 +1332,7 @@ describe('POST /:id/moodle/import', () => {
 
   it('al actualizar una nota de Moodle conserva el comentario del docente', async () => {
     readyForImport()
-    prismaMock.assessment.findUnique.mockResolvedValue({ id: ASSESSMENT_ID, deletedAt: null })
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, activityTypeId: TYPE_ID })
     prismaMock.assessment.findMany.mockResolvedValue([
       {
         moodleGradeItemId: 10,
@@ -1350,7 +1369,7 @@ describe('POST /:id/moodle/import', () => {
 
   it('reimportar el mismo ítem no crea una segunda evaluación', async () => {
     readyForImport()
-    prismaMock.assessment.findUnique.mockResolvedValue({ id: ASSESSMENT_ID, deletedAt: null })
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, activityTypeId: TYPE_ID })
 
     const res = await request(app())
       .post(`/gradebook/${GB_ID}/moodle/import`)
@@ -1426,7 +1445,7 @@ describe('POST /:id/moodle/import', () => {
     const res = await request(app())
       .post(`/gradebook/${GB_ID}/moodle/import`)
       .set('Authorization', `Bearer ${tok()}`)
-      .send({ ...importBody, moodleGradeItemIds: [10] })
+      .send({ ...importBody, items: [{ moodleGradeItemId: 10, activityTypeId: TYPE_ID }] })
 
     expect(res.body.data).toHaveLength(1)
     expect(res.body.data[0].moodleGradeItemId).toBe(10)
@@ -1440,6 +1459,135 @@ describe('POST /:id/moodle/import', () => {
       .send(importBody)
 
     expect(prismaMock.$executeRaw).toHaveBeenCalled()
+  })
+
+  it('guarda el tipo elegido: la evaluación va a la columna de ese tipo, no a Otras', async () => {
+    readyForImport()
+
+    const res = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(importBody)
+
+    expect(res.status).toBe(200)
+    expect(prismaMock.assessment.create.mock.calls[0][0].data.activityTypeId).toBe(TYPE_ID)
+    expect(res.body.data[0]).toMatchObject({ activityTypeId: TYPE_ID, typeChanged: false })
+  })
+
+  it('reimportar con otro tipo la cambia de columna sin tocar su tramo ni su escala', async () => {
+    readyForImport()
+    prismaMock.assessment.findUnique.mockResolvedValue(IMPORTED_ROW)
+    prismaMock.assessment.update.mockResolvedValue({ ...IMPORTED_ROW, activityTypeId: TYPE_ID })
+
+    const res = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(importBody)
+
+    expect(res.status).toBe(200)
+    expect(prismaMock.assessment.update.mock.calls[0][0]).toMatchObject({
+      where: { id: ASSESSMENT_ID },
+      data: { activityTypeId: TYPE_ID },
+    })
+    expect(prismaMock.assessment.update.mock.calls[0][0].data).not.toHaveProperty('periodId')
+    expect(prismaMock.assessment.update.mock.calls[0][0].data).not.toHaveProperty('gradingScaleId')
+    expect(res.body.data[0].typeChanged).toBe(true)
+  })
+
+  it('un tipo de otro docente o inactivo no se acepta', async () => {
+    readyForImport()
+    prismaMock.activityType.findMany.mockResolvedValue([])
+
+    const res = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(importBody)
+
+    expect(res.status).toBe(400)
+    expect(res.body.code).toBe('ACTIVITY_TYPE_INVALID')
+    expect(prismaMock.activityType.findMany.mock.calls[0][0].where).toMatchObject({
+      isActive: true,
+      OR: [{ scope: 'GLOBAL' }, { scope: 'TEACHER', ownerUserId: 'teacher-1' }],
+    })
+    expect(prismaMock.assessment.create).not.toHaveBeenCalled()
+  })
+
+  it('pide el tramo sólo si alguna actividad es nueva', async () => {
+    readyForImport()
+    const { periodId: _omit, ...withoutPeriod } = importBody
+
+    const fresh = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(withoutPeriod)
+    expect(fresh.status).toBe(400)
+    expect(fresh.body.code).toBe('PERIOD_REQUIRED')
+
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, activityTypeId: TYPE_ID })
+    const again = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(withoutPeriod)
+    expect(again.status).toBe(200)
+  })
+
+  it('una ya importada de un tramo cerrado no se toca aunque se elija un tramo abierto', async () => {
+    readyForImport()
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, periodId: OTHER_PERIOD_ID, activityTypeId: TYPE_ID })
+    prismaMock.gradeBookPeriod.findUnique.mockImplementation(async ({ where }: any) =>
+      where.gradeBookId_periodId.periodId === OTHER_PERIOD_ID ? { status: 'CLOSED' } : null,
+    )
+
+    const res = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(importBody)
+
+    expect(res.status).toBe(409)
+    expect(res.body.code).toBe('PERIOD_CLOSED')
+    expect(res.body.message).toContain('Parcial 1')
+    expect(saveGradesMock).not.toHaveBeenCalled()
+  })
+
+  it('una que se había borrado se revive en el tramo elegido ahora, y pide tramo', async () => {
+    readyForImport()
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, periodId: OTHER_PERIOD_ID, deletedAt: new Date('2026-05-01') })
+    prismaMock.assessment.update.mockResolvedValue({ ...IMPORTED_ROW, activityTypeId: TYPE_ID })
+    const { periodId: _omit, ...withoutPeriod } = importBody
+
+    const missing = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(withoutPeriod)
+    expect(missing.body.code).toBe('PERIOD_REQUIRED')
+
+    const res = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(importBody)
+
+    expect(res.status).toBe(200)
+    expect(prismaMock.assessment.update.mock.calls[0][0].data).toMatchObject({ deletedAt: null, periodId: PERIOD_ID })
+  })
+
+  it('una ya importada se convierte con su escala, no con la elegida', async () => {
+    readyForImport()
+    prismaMock.assessment.findUnique.mockResolvedValue({ ...IMPORTED_ROW, gradingScaleId: OTHER_SCALE_ID, activityTypeId: TYPE_ID })
+    prismaMock.gradingScale.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === OTHER_SCALE_ID ? { ...SCALE_ROW, id: OTHER_SCALE_ID, maxValueHundredths: 1000 } : SCALE_ROW,
+    )
+
+    const res = await request(app())
+      .post(`/gradebook/${GB_ID}/moodle/import`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send(importBody)
+
+    expect(res.status).toBe(200)
+    // 100/100 en Moodle sobre la escala 1-10 que ya tenía la evaluación: 10, no 12.
+    expect(saveGradesMock.mock.calls[0][0].entries).toEqual([
+      { studentId: STUDENT_A, valueHundredths: 1000, importedValueHundredths: 1000 },
+    ])
+    expect(saveGradesMock.mock.calls[0][0].scale.id).toBe(OTHER_SCALE_ID)
   })
 })
 
@@ -2956,6 +3104,59 @@ describe('planilla del liceo: tramos y entregas', () => {
       ['cerrada', false, 'PERIOD_CLOSED'],
     ])
     expect(res.body.assessments[0].editableUntil).toBe('2026-06-14T12:00:00.000Z')
+  })
+  it('dice qué evaluaciones vinieron de Moodle y si la corrección de cada nota ya está allá', async () => {
+    prismaMock.gradeBook.findUnique.mockResolvedValue(ROW)
+    prismaMock.assessment.findMany.mockResolvedValue([
+      {
+        id: 'de-moodle',
+        periodId: 'p-open',
+        date: new Date('2026-05-15T12:00:00.000Z'),
+        title: 'Algoritmos',
+        scope: 'GROUP',
+        source: 'MOODLE_IMPORT',
+        activityType: null,
+        gradingScale: null,
+        period: null,
+        createdBy: null,
+      },
+    ])
+    prismaMock.assessmentGrade.findMany.mockResolvedValue([
+      {
+        assessmentId: 'de-moodle',
+        studentId: STUDENT_A,
+        valueHundredths: 900,
+        isAbsent: false,
+        comment: null,
+        gradedAt: new Date('2026-05-16T12:00:00.000Z'),
+        gradedBy: null,
+        moodlePushStatus: 'SKIPPED',
+        moodlePushMessage: 'En Moodle esa nota está bloqueada.',
+      },
+      {
+        assessmentId: 'de-moodle',
+        studentId: 'otro',
+        valueHundredths: 800,
+        isAbsent: false,
+        comment: null,
+        gradedAt: new Date('2026-05-16T12:00:00.000Z'),
+        gradedBy: null,
+        moodlePushStatus: null,
+        moodlePushMessage: null,
+      },
+    ])
+    prismaMock.academicPeriod.findMany.mockResolvedValue([])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([])
+    vi.setSystemTime(new Date('2026-05-20T12:00:00.000Z'))
+
+    const res = await request(app()).get(`/gradebook/${GB_ID}/grades-board`).set('Authorization', `Bearer ${tok()}`)
+
+    expect(res.status).toBe(200)
+    expect(res.body.assessments[0].source).toBe('MOODLE_IMPORT')
+    expect(res.body.grades.map((g: any) => g.moodlePush)).toEqual([
+      { status: 'SKIPPED', message: 'En Moodle esa nota está bloqueada.' },
+      null,
+    ])
   })
 })
 

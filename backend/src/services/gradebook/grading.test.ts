@@ -1,4 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { moodleEnabledMock, enqueueGradePushMock } = vi.hoisted(() => ({
+  moodleEnabledMock: vi.fn(() => false),
+  enqueueGradePushMock: vi.fn(),
+}))
+vi.mock('../../integrations/moodle/client.js', () => ({ isMoodleIntegrationEnabled: moodleEnabledMock }))
+vi.mock('../../integrations/moodle/outbox.js', () => ({ enqueueGradePush: enqueueGradePushMock }))
+
+import { CLEARED_NOT_PUSHED } from './moodle-push.js'
 import {
   assertStudentsInRoster,
   assertValueWithinScale,
@@ -93,7 +102,8 @@ describe('hasChanges', () => {
 describe('saveGrades', () => {
   const { txMock, prismaMock } = vi.hoisted(() => {
     const txMock = {
-      assessmentGrade: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+      assessment: { findUnique: vi.fn() },
+      assessmentGrade: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
       gradeRevision: { create: vi.fn() },
     }
     return {
@@ -114,6 +124,90 @@ describe('saveGrades', () => {
     vi.clearAllMocks()
     prismaMock.$transaction.mockImplementation(async (fn: any) => fn(txMock))
     txMock.assessmentGrade.findMany.mockResolvedValue([])
+    moodleEnabledMock.mockReturnValue(false)
+  })
+
+  describe('una evaluación importada de Moodle', () => {
+    const imported = { source: 'MOODLE_IMPORT', moodleGradeItemId: 2254 }
+    const stored = { id: 'g1', studentId: 's1', valueHundredths: 700, scaleLevelId: 'l-alto', isAbsent: false, importedValueHundredths: 700 }
+
+    beforeEach(() => {
+      moodleEnabledMock.mockReturnValue(true)
+      txMock.assessment.findUnique.mockResolvedValue(imported)
+      txMock.assessmentGrade.findMany.mockResolvedValue([stored])
+    })
+
+    it('corregir una nota la deja pendiente y la encola para Moodle, después de guardar', async () => {
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 900 }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.updateMany).toHaveBeenCalledWith({
+        where: { assessmentId: 'a-1', studentId: { in: ['s1'] } },
+        data: { moodlePushStatus: 'PENDING', moodlePushMessage: null },
+      })
+      expect(enqueueGradePushMock).toHaveBeenCalledWith('a-1', 's1')
+    })
+
+    it('una nota nueva en la evaluación importada también se pasa', async () => {
+      txMock.assessmentGrade.findMany.mockResolvedValue([])
+
+      await saveGrades({ ...base, entries: [{ studentId: 's2', valueHundredths: 800 }] }, prismaMock as any)
+
+      expect(enqueueGradePushMock).toHaveBeenCalledWith('a-1', 's2')
+    })
+
+    it('"No rindió" no se pasa: queda dicho junto a la nota', async () => {
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: null, isAbsent: true }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.updateMany).toHaveBeenCalledWith({
+        where: { assessmentId: 'a-1', studentId: { in: ['s1'] } },
+        data: { moodlePushStatus: 'SKIPPED', moodlePushMessage: CLEARED_NOT_PUSHED },
+      })
+      expect(enqueueGradePushMock).not.toHaveBeenCalled()
+    })
+
+    it('lo que escribe la importación no se devuelve a Moodle', async () => {
+      await saveGrades(
+        { ...base, origin: 'MOODLE_IMPORT', entries: [{ studentId: 's1', valueHundredths: 900, importedValueHundredths: 900 }] },
+        prismaMock as any,
+      )
+
+      expect(txMock.assessment.findUnique).not.toHaveBeenCalled()
+      expect(enqueueGradePushMock).not.toHaveBeenCalled()
+    })
+
+    it('la corrección de administración también se pasa', async () => {
+      await saveGrades(
+        { ...base, origin: 'ADMIN_CORRECTION', reason: 'Error de carga', entries: [{ studentId: 's1', valueHundredths: 900 }] },
+        prismaMock as any,
+      )
+
+      expect(enqueueGradePushMock).toHaveBeenCalledWith('a-1', 's1')
+    })
+
+    it('sin cambios no se encola nada', async () => {
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 700 }] }, prismaMock as any)
+
+      expect(txMock.assessment.findUnique).not.toHaveBeenCalled()
+      expect(enqueueGradePushMock).not.toHaveBeenCalled()
+    })
+
+    it('una evaluación cargada en EduTrack no se pasa a ningún lado', async () => {
+      txMock.assessment.findUnique.mockResolvedValue({ source: 'MANUAL', moodleGradeItemId: null })
+
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 900 }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.updateMany).not.toHaveBeenCalled()
+      expect(enqueueGradePushMock).not.toHaveBeenCalled()
+    })
+
+    it('con la integración apagada no marca nada', async () => {
+      moodleEnabledMock.mockReturnValue(false)
+
+      await saveGrades({ ...base, entries: [{ studentId: 's1', valueHundredths: 900 }] }, prismaMock as any)
+
+      expect(txMock.assessmentGrade.updateMany).not.toHaveBeenCalled()
+      expect(enqueueGradePushMock).not.toHaveBeenCalled()
+    })
   })
 
   it('la primera carga crea sin dejar revisión: no hay nada que reescribir', async () => {

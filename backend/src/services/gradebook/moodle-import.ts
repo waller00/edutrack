@@ -5,6 +5,10 @@ import { getMappedId } from '../../integrations/moodle/object-map.js'
 import { resolveMoodleAcademicScope } from '../../integrations/moodle/scope.js'
 import { fetchCourseGradeReport, type MoodleGradeItem } from '../../integrations/moodle/gradebook.js'
 import { GradingError } from './grading.js'
+import { periodWriteBlock } from './period-closure.js'
+import { rescaleToTarget, type ScaleRange } from './moodle-scale.js'
+
+export { rescaleToTarget, type ScaleRange } from './moodle-scale.js'
 
 /**
  * Importación Moodle → libreta.
@@ -38,13 +42,33 @@ export type ImportPreviewRow = ImportRow & { studentName: string }
 
 export type ImportSummary = { new: number; update: number; unchanged: number; editedInEduTrack: number }
 
+/** La evaluación que el ítem ya generó en esta libreta: reimportarlo la actualiza. */
+export type ExistingImport = {
+  assessmentId: string
+  activityTypeId: string | null
+  periodId: string
+  periodName: string | null
+  /** Su tramo está cerrado o la libreta archivada: reimportar no la puede tocar. */
+  locked: boolean
+}
+
 export type ImportPreviewItem = {
   moodleGradeItemId: number
   name: string
   moodleMin: number
   moodleMax: number
+  /** `mod` (actividad), `manual` (columna a mano en el libro de Moodle). */
+  itemType: string
+  /** Clase de actividad (`assign`, `quiz`, `forum`…); `null` en los ítems manuales. */
+  itemModule: string | null
+  /**
+   * Si una corrección hecha en EduTrack se puede pasar a Moodle: sólo las actividades. Una columna
+   * manual del libro de Moodle no tiene servicio web para escribirla.
+   */
+  canPushToMoodle: boolean
   /** Evaluación existente que este ítem ya generó (reimportación). */
   existingAssessmentId: string | null
+  existing: ExistingImport | null
   /** Alumnos con nota en Moodle que existen en la cohorte. */
   matched: number
   /** Notas de Moodle que no se pudieron mapear a un estudiante del grupo. */
@@ -59,27 +83,6 @@ export type ImportPreview = {
   items: ImportPreviewItem[]
   /** Alumnos del grupo sin cuenta Moodle sincronizada. */
   studentsWithoutMoodleAccount: number
-}
-
-/**
- * Convierte una nota de la escala de Moodle a la de la evaluación.
- *
- * Moodle suele puntuar sobre 100 y la libreta sobre 12 o 10, así que copiar el crudo daría un 80
- * en una escala de 1 a 12. La conversión es **proporcional al máximo**: `nota / máximo × máximo de
- * la escala`. Con las dos escalas sobre 10, un 7 sigue siendo 7; 50 sobre 100 es 6 sobre 12. Lo
- * que queda por debajo del mínimo de la escala (un 0 en Moodle) sube a ese mínimo, y nada pasa del
- * máximo. Antes se estiraba también el mínimo (0–10 → 1–10) y un 7 quedaba 7,3. El docente ve el
- * resultado en la previsualización antes de confirmar.
- */
-export function rescaleToTarget(
-  raw: number,
-  source: { min: number; max: number },
-  target: { minHundredths: number; maxHundredths: number },
-): number {
-  // Un ítem sin máximo no se puede proyectar: se lleva al mínimo del destino.
-  if (source.max <= 0 || source.max <= source.min) return target.minHundredths
-  const projected = Math.round((raw / source.max) * target.maxHundredths)
-  return Math.min(Math.max(projected, target.minHundredths), target.maxHundredths)
 }
 
 /** Curso Moodle de la libreta, o `null` si esa asignatura no está sincronizada. */
@@ -140,6 +143,8 @@ export type GradeBookRef = {
   subjectId: string
   orientationId: string | null
   courseOrientationId: string | null
+  /** `ARCHIVED`: la libreta es de sólo lectura y nada se reimporta. */
+  status?: 'ACTIVE' | 'ARCHIVED'
 }
 
 async function loadReport(gradeBook: GradeBookRef) {
@@ -276,8 +281,6 @@ async function loadDeletedStudentIds(
   return byAssessment
 }
 
-export type ScaleRange = { minHundredths: number; maxHundredths: number }
-
 export type PreviewStudent = { studentId: string; firstName: string; lastName: string }
 
 function summarize(rows: readonly ImportRow[]): ImportSummary {
@@ -316,6 +319,111 @@ function previewRows(params: {
 }
 
 /**
+ * ¿Una corrección hecha en EduTrack se puede pasar a Moodle? Sólo en las actividades
+ * (`core_grades_update_grades` pide el módulo del curso); una columna manual del libro, no.
+ */
+export function canPushToMoodle(item: Pick<MoodleGradeItem, 'itemType' | 'itemModule'>): boolean {
+  return item.itemType === 'mod' && Boolean(item.itemModule)
+}
+
+/** La evaluación ya importada, con la escala con la que se convierten sus notas al reimportar. */
+type ExistingWithRange = ExistingImport & { range: ScaleRange | null }
+
+function rangeOf(scale: { minValueHundredths: number | null; maxValueHundredths: number | null } | null): ScaleRange | null {
+  if (scale?.minValueHundredths == null || scale.maxValueHundredths == null) return null
+  return { minHundredths: scale.minValueHundredths, maxHundredths: scale.maxValueHundredths }
+}
+
+/**
+ * Las evaluaciones que ya generaron ítems de Moodle en la libreta, con su tipo, su tramo y su
+ * escala. Reimportar las actualiza con **su** tramo y **su** escala, no con los del formulario.
+ */
+async function loadExistingImports(gradeBook: GradeBookRef, db: PrismaClient): Promise<Map<number, ExistingWithRange>> {
+  const rows = await db.assessment.findMany({
+    where: { gradeBookId: gradeBook.id, moodleGradeItemId: { not: null }, deletedAt: null },
+    select: {
+      id: true,
+      moodleGradeItemId: true,
+      activityTypeId: true,
+      periodId: true,
+      period: { select: { name: true } },
+      gradingScale: { select: { minValueHundredths: true, maxValueHundredths: true } },
+    },
+  })
+  const states = rows.length
+    ? await db.gradeBookPeriod.findMany({
+        where: { gradeBookId: gradeBook.id, periodId: { in: [...new Set(rows.map((row) => row.periodId))] } },
+        select: { periodId: true, status: true },
+      })
+    : []
+  const statusByPeriod = new Map(states.map((state) => [state.periodId, state.status]))
+
+  const byItem = new Map<number, ExistingWithRange>()
+  for (const row of rows) {
+    const block = periodWriteBlock({
+      periodStatus: statusByPeriod.get(row.periodId) ?? null,
+      gradeBookStatus: gradeBook.status ?? 'ACTIVE',
+    })
+    byItem.set(row.moodleGradeItemId!, {
+      assessmentId: row.id,
+      activityTypeId: row.activityTypeId,
+      periodId: row.periodId,
+      periodName: row.period?.name ?? null,
+      locked: block !== null,
+      range: rangeOf(row.gradingScale),
+    })
+  }
+  return byItem
+}
+
+type PreviewContext = {
+  report: Awaited<ReturnType<typeof fetchCourseGradeReport>>
+  byMoodleUser: ReadonlyMap<number, string>
+  rosterStudentIds: ReadonlySet<string>
+  students: readonly PreviewStudent[]
+  target: ScaleRange | null
+  imported: ReadonlyMap<number, ImportedAssessment>
+  existingByItem: ReadonlyMap<number, ExistingWithRange>
+}
+
+function previewItem(item: MoodleGradeItem, ctx: PreviewContext): ImportPreviewItem {
+  const found = ctx.existingByItem.get(item.id)
+  // Una ya importada se convierte con la escala que guardó: es la que vale al reimportar.
+  const target = ctx.target ? (found?.range ?? ctx.target) : null
+  const existing: ExistingImport | null = found
+    ? {
+        assessmentId: found.assessmentId,
+        activityTypeId: found.activityTypeId,
+        periodId: found.periodId,
+        periodName: found.periodName,
+        locked: found.locked,
+      }
+    : null
+  return {
+    moodleGradeItemId: item.id,
+    name: item.name,
+    moodleMin: item.gradeMin,
+    moodleMax: item.gradeMax,
+    itemType: item.itemType,
+    itemModule: item.itemModule,
+    canPushToMoodle: canPushToMoodle(item),
+    existingAssessmentId: existing?.assessmentId ?? null,
+    existing,
+    ...countMatches(item.id, ctx.report.grades, ctx.byMoodleUser, ctx.rosterStudentIds),
+    ...(target
+      ? previewRows({
+          item,
+          report: ctx.report,
+          studentByMoodleUser: ctx.byMoodleUser,
+          students: ctx.students,
+          target,
+          current: ctx.imported.get(item.id) ?? null,
+        })
+      : {}),
+  }
+}
+
+/**
  * Qué traería la importación. Con `target` (la escala destino) trae además cada nota convertida y
  * qué le pasaría; sin escala sólo los conteos.
  */
@@ -331,31 +439,10 @@ export async function buildImportPreview(
   const imported = target
     ? await loadImportedAssessments(gradeBook.id, report.items.map((item) => item.id), db)
     : new Map<number, ImportedAssessment>()
+  const existingByItem = await loadExistingImports(gradeBook, db)
 
-  const existing = await db.assessment.findMany({
-    where: { gradeBookId: gradeBook.id, moodleGradeItemId: { not: null }, deletedAt: null },
-    select: { id: true, moodleGradeItemId: true },
-  })
-  const existingByItem = new Map(existing.map((row) => [row.moodleGradeItemId!, row.id]))
-
-  const items: ImportPreviewItem[] = report.items.map((item) => ({
-    moodleGradeItemId: item.id,
-    name: item.name,
-    moodleMin: item.gradeMin,
-    moodleMax: item.gradeMax,
-    existingAssessmentId: existingByItem.get(item.id) ?? null,
-    ...countMatches(item.id, report.grades, byMoodleUser, rosterStudentIds),
-    ...(target
-      ? previewRows({
-          item,
-          report,
-          studentByMoodleUser: byMoodleUser,
-          students,
-          target,
-          current: imported.get(item.id) ?? null,
-        })
-      : {}),
-  }))
+  const ctx: PreviewContext = { report, byMoodleUser, rosterStudentIds, students, target, imported, existingByItem }
+  const items = report.items.map((item) => previewItem(item, ctx))
 
   const linkedStudentIds = new Set([...byMoodleUser.values()])
   const withoutAccount = [...rosterStudentIds].filter((id) => !linkedStudentIds.has(id)).length

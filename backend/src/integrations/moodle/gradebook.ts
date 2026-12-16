@@ -8,7 +8,11 @@ import { moodleRest } from "./client.js";
  * de todos los alumnos, en **una sola llamada**. El puente viejo hacía N llamadas, una por tarea,
  * y aun así no veía nada que no fuera una tarea.
  *
- * Requiere habilitar `gradereport_user_get_grade_items` en el external service del token.
+ * También tiene la única escritura de notas hacia Moodle (`updateActivityGrade`): la corrección
+ * hecha en EduTrack de una nota importada. Ver `grade-push.ts`.
+ *
+ * Requiere habilitar `gradereport_user_get_grade_items` y `core_grades_update_grades` en el
+ * external service del token (`scripts/moodle-config-webservices.php`).
  */
 
 export type MoodleGradeItem = {
@@ -18,9 +22,15 @@ export type MoodleGradeItem = {
   /** `mod` (actividad), `manual` (columna a mano), `category` o `course` (totales). */
   itemType: string;
   itemModule: string | null;
+  /** Módulo del curso de la actividad: lo pide `core_grades_update_grades`. Nulo en los manuales. */
+  cmid?: number | null;
+  /** Para las actividades con más de una nota; casi siempre 0. */
+  itemNumber?: number;
   gradeMin: number;
   gradeMax: number;
   hidden: boolean;
+  /** Bloqueado en el libro de Moodle: no acepta notas. */
+  locked?: boolean;
 };
 
 export type MoodleUserGrade = {
@@ -83,11 +93,18 @@ function parseItem(row: unknown): MoodleGradeItem | null {
     name: str(row, "itemname") ?? `Ítem ${id}`,
     itemType: str(row, "itemtype") ?? "",
     itemModule: str(row, "itemmodule"),
+    cmid: num(row, "cmid"),
+    itemNumber: num(row, "itemnumber") ?? 0,
     gradeMin,
     gradeMax,
     // Moodle expone la visibilidad con dos banderas distintas según cómo se ocultó.
-    hidden: Boolean((row as any)?.gradeishidden) || Boolean((row as any)?.gradehiddenbydate),
+    hidden: flag(row, "gradeishidden") || flag(row, "gradehiddenbydate"),
+    locked: flag(row, "locked"),
   };
+}
+
+function flag(row: unknown, key: string): boolean {
+  return Boolean(row && typeof row === "object" && (row as Record<string, unknown>)[key]);
 }
 
 /** Lee el libro de calificaciones completo de un curso. */
@@ -123,4 +140,95 @@ export async function fetchCourseGradeReport(moodleCourseId: number): Promise<Co
   }
 
   return { items: [...itemsById.values()], grades };
+}
+
+/** La nota de un alumno en un ítem, con lo que hace falta para escribirla de vuelta. */
+export type MoodleUserItemGrade = {
+  item: MoodleGradeItem;
+  /** Nota cruda en la escala del ítem; `null` si no está calificado. */
+  raw: number | null;
+  /** La nota está bloqueada en el libro de Moodle. */
+  locked: boolean;
+  /** Alguien la cambió a mano en el libro de Moodle: lo que se escriba desde afuera no se ve. */
+  overridden: boolean;
+};
+
+function usergradesOf(data: unknown): unknown[] {
+  const rows =
+    data && typeof data === "object" && "usergrades" in data
+      ? (data as { usergrades?: unknown }).usergrades
+      : null;
+  return Array.isArray(rows) ? rows : [];
+}
+
+/**
+ * El ítem `itemId` del libro de un alumno (`gradereport_user_get_grade_items` con su `userid`).
+ *
+ * A diferencia del reporte del curso, no descarta ítems ocultos ni totales: para escribir una nota
+ * importa que el ítem exista, no que se pueda importar. `null` si el ítem ya no está.
+ */
+export async function fetchUserItemGrade(
+  moodleCourseId: number,
+  moodleUserId: number,
+  itemId: number,
+): Promise<MoodleUserItemGrade | null> {
+  const data = await moodleRest("gradereport_user_get_grade_items", {
+    courseid: String(moodleCourseId),
+    userid: String(moodleUserId),
+  });
+
+  for (const userRow of usergradesOf(data)) {
+    if (num(userRow, "userid") !== moodleUserId) continue;
+    const gradeItems = (userRow as any)?.gradeitems;
+    if (!Array.isArray(gradeItems)) continue;
+    for (const itemRow of gradeItems) {
+      const item = parseItem(itemRow);
+      if (item?.id !== itemId) continue;
+      return {
+        item,
+        raw: num(itemRow, "graderaw"),
+        locked: flag(itemRow, "gradeislocked"),
+        overridden: flag(itemRow, "gradeisoverridden"),
+      };
+    }
+  }
+  return null;
+}
+
+/** Respuestas de `core_grades_update_grades` (las constantes `GRADE_UPDATE_*` de Moodle). */
+export const MOODLE_GRADE_UPDATE_OK = 0;
+export const MOODLE_GRADE_UPDATE_ITEM_LOCKED = 4;
+
+/**
+ * Escribe la nota de un alumno en el libro de calificaciones de Moodle (`core_grades_update_grades`).
+ *
+ * Va al **libro**, no a la actividad: `mod_assign_save_grade` sin la devolución exacta que escribió
+ * el profesor se la borra (y sus archivos), y ningún servicio web devuelve ese texto tal cual está
+ * guardado. El libro no toca la devolución ni le avisa al alumno; si después el profesor vuelve a
+ * calificar en la tarea, gana lo que ponga ahí. Sólo sirve para actividades: pide el módulo del
+ * curso (`cmid`), que una columna manual no tiene.
+ *
+ * Devuelve el código de Moodle: `MOODLE_GRADE_UPDATE_OK`, `MOODLE_GRADE_UPDATE_ITEM_LOCKED` u otro.
+ */
+export async function updateActivityGrade(params: {
+  moodleCourseId: number;
+  itemModule: string;
+  cmid: number;
+  itemNumber: number;
+  moodleUserId: number;
+  grade: number;
+}): Promise<number> {
+  const data: unknown = await moodleRest("core_grades_update_grades", {
+    source: "edutrack",
+    courseid: String(params.moodleCourseId),
+    component: `mod_${params.itemModule}`,
+    activityid: String(params.cmid),
+    itemnumber: String(params.itemNumber),
+    "grades[0][studentid]": String(params.moodleUserId),
+    "grades[0][grade]": String(params.grade),
+  });
+  // Moodle contesta un entero suelto. Cualquier otra cosa no es un OK (`Number(null)` sería 0).
+  if (typeof data === "number") return data;
+  if (typeof data === "string" && /^\d+$/.test(data.trim())) return Number(data.trim());
+  return -1;
 }

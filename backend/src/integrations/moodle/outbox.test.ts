@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-const { enabledMock, syncUserMock, syncStudentMock, prismaMock } = vi.hoisted(() => ({
+const { enabledMock, syncUserMock, syncStudentMock, pushGradeMock, prismaMock } = vi.hoisted(() => ({
   enabledMock: vi.fn(),
   syncUserMock: vi.fn(),
   syncStudentMock: vi.fn(),
+  pushGradeMock: vi.fn(),
   prismaMock: {
     moodleSyncTask: {
       upsert: vi.fn(),
@@ -17,14 +18,21 @@ const { enabledMock, syncUserMock, syncStudentMock, prismaMock } = vi.hoisted(()
 vi.mock("./client.js", () => ({ isMoodleIntegrationEnabled: enabledMock }));
 vi.mock("./users.js", () => ({ syncMoodleUserById: syncUserMock }));
 vi.mock("./student-users.js", () => ({ syncMoodleStudentById: syncStudentMock }));
+vi.mock("./grade-push.js", () => ({ pushGradeToMoodle: pushGradeMock }));
 vi.mock("../../db/prisma.js", () => ({ prisma: prismaMock }));
 
 import {
+  enqueueGradePush,
   enqueueStudentUserUpsert,
   enqueueUserUpsert,
   processOutboxOnce,
   releaseStaleLocks,
 } from "./outbox.js";
+
+/** El cierre de una tarea: el `updateMany` que sigue al claim (la primera llamada es el claim). */
+function finish() {
+  return prismaMock.moodleSyncTask.updateMany.mock.calls[1][0];
+}
 
 function task(overrides: Record<string, unknown> = {}) {
   return {
@@ -43,6 +51,7 @@ beforeEach(() => {
   enabledMock.mockReset().mockReturnValue(true);
   syncUserMock.mockReset().mockResolvedValue(1);
   syncStudentMock.mockReset().mockResolvedValue(undefined);
+  pushGradeMock.mockReset().mockResolvedValue(undefined);
   prismaMock.moodleSyncTask.upsert.mockReset().mockResolvedValue({});
   prismaMock.moodleSyncTask.findMany.mockReset().mockResolvedValue([]);
   prismaMock.moodleSyncTask.updateMany.mockReset().mockResolvedValue({ count: 1 });
@@ -106,7 +115,7 @@ describe("processOutboxOnce", () => {
     const processed = await processOutboxOnce();
     expect(processed).toBe(1);
     expect(syncUserMock).toHaveBeenCalledWith("u1");
-    const updateArg = prismaMock.moodleSyncTask.update.mock.calls[0][0];
+    const updateArg = finish();
     expect(updateArg.data.status).toBe("DONE");
     expect(updateArg.data.attempts).toBe(1);
     expect(updateArg.data.lockedAt).toBeNull();
@@ -118,7 +127,7 @@ describe("processOutboxOnce", () => {
     const processed = await processOutboxOnce();
     expect(processed).toBe(0);
     expect(syncUserMock).not.toHaveBeenCalled();
-    expect(prismaMock.moodleSyncTask.update).not.toHaveBeenCalled();
+    expect(prismaMock.moodleSyncTask.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it("ante fallo no agotado, reprograma con backoff y vuelve a PENDING", async () => {
@@ -127,7 +136,7 @@ describe("processOutboxOnce", () => {
 
     await processOutboxOnce();
 
-    const data = prismaMock.moodleSyncTask.update.mock.calls[0][0].data;
+    const data = finish().data;
     expect(data.status).toBe("PENDING");
     expect(data.attempts).toBe(1);
     expect(data.lastError).toContain("MOODLE_HTTP_503");
@@ -140,7 +149,7 @@ describe("processOutboxOnce", () => {
 
     await processOutboxOnce();
 
-    const data = prismaMock.moodleSyncTask.update.mock.calls[0][0].data;
+    const data = finish().data;
     expect(data.status).toBe("FAILED");
     expect(data.attempts).toBe(5);
   });
@@ -153,7 +162,7 @@ describe("processOutboxOnce", () => {
     expect(processed).toBe(1);
     expect(syncStudentMock).toHaveBeenCalledWith("s1");
     expect(syncUserMock).not.toHaveBeenCalled();
-    expect(prismaMock.moodleSyncTask.update.mock.calls[0][0].data.status).toBe("DONE");
+    expect(finish().data.status).toBe("DONE");
   });
 
   it("falla la tarea STUDENT_USER_UPSERT sin studentId en el payload", async () => {
@@ -161,9 +170,46 @@ describe("processOutboxOnce", () => {
       task({ type: "STUDENT_USER_UPSERT", payload: {}, maxAttempts: 1 }),
     ]);
     await processOutboxOnce();
-    const data = prismaMock.moodleSyncTask.update.mock.calls[0][0].data;
+    const data = finish().data;
     expect(data.status).toBe("FAILED");
     expect(data.lastError).toContain("MOODLE_TASK_NO_STUDENT_ID");
+  });
+
+  it("despacha GRADE_PUSH con el número de intento", async () => {
+    prismaMock.moodleSyncTask.findMany.mockResolvedValue([
+      task({
+        type: "GRADE_PUSH",
+        dedupeKey: "grade:a1:s1",
+        payload: { assessmentId: "a1", studentId: "s1" },
+        attempts: 2,
+        maxAttempts: 8,
+      }),
+    ]);
+
+    await processOutboxOnce();
+
+    expect(pushGradeMock).toHaveBeenCalledWith({ assessmentId: "a1", studentId: "s1" }, { attempt: 3, maxAttempts: 8 });
+    expect(finish().data.status).toBe("DONE");
+  });
+
+  it("cierra la tarea sólo si sigue con su claim: reabierta mientras corría, vuelve a correr", async () => {
+    prismaMock.moodleSyncTask.findMany.mockResolvedValue([task()]);
+    // Claim OK; el cierre no encuentra la tarea con ese claim porque otra corrección la reabrió.
+    prismaMock.moodleSyncTask.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+
+    await processOutboxOnce();
+
+    const claim = prismaMock.moodleSyncTask.updateMany.mock.calls[0][0];
+    expect(finish().where).toEqual({ id: "task-1", lockedAt: claim.data.lockedAt });
+    expect(prismaMock.moodleSyncTask.update).not.toHaveBeenCalled();
+  });
+
+  it("falla la tarea GRADE_PUSH sin evaluación o alumno", async () => {
+    prismaMock.moodleSyncTask.findMany.mockResolvedValue([task({ type: "GRADE_PUSH", payload: { assessmentId: "a1" }, maxAttempts: 1 })]);
+    await processOutboxOnce();
+    expect(finish().data.status).toBe("FAILED");
+    expect(finish().data.lastError).toContain("MOODLE_TASK_NO_GRADE");
+    expect(pushGradeMock).not.toHaveBeenCalled();
   });
 
   it("falla la tarea si el tipo es desconocido", async () => {
@@ -171,9 +217,32 @@ describe("processOutboxOnce", () => {
       task({ type: "WHAT_IS_THIS", maxAttempts: 1 }),
     ]);
     await processOutboxOnce();
-    const data = prismaMock.moodleSyncTask.update.mock.calls[0][0].data;
+    const data = finish().data;
     expect(data.status).toBe("FAILED");
     expect(data.lastError).toContain("MOODLE_TASK_UNKNOWN_TYPE");
+  });
+});
+
+describe("enqueueGradePush", () => {
+  it("encola una tarea por nota y la reabre si ya existía", async () => {
+    await enqueueGradePush("a1", "s1");
+    const arg = prismaMock.moodleSyncTask.upsert.mock.calls[0][0];
+    expect(arg.where).toEqual({ dedupeKey: "grade:a1:s1" });
+    expect(arg.create).toMatchObject({ type: "GRADE_PUSH", payload: { assessmentId: "a1", studentId: "s1" } });
+    expect(arg.update).toMatchObject({ status: "PENDING", attempts: 0, lockedAt: null });
+  });
+
+  it("no encola nada si la integración está apagada", async () => {
+    enabledMock.mockReturnValue(false);
+    await enqueueGradePush("a1", "s1");
+    expect(prismaMock.moodleSyncTask.upsert).not.toHaveBeenCalled();
+  });
+
+  it("si encolar falla no lanza: la nota ya quedó guardada", async () => {
+    prismaMock.moodleSyncTask.upsert.mockRejectedValue(new Error("db caída"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(enqueueGradePush("a1", "s1")).resolves.toBeUndefined();
+    error.mockRestore();
   });
 });
 

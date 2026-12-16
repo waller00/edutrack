@@ -33,6 +33,14 @@ $requiredFunctions = [
     'enrol_manual_unenrol_users',
     'core_enrol_get_enrolled_users',
     'core_webservice_get_site_info',
+    // Libreta: importar notas (libro de calificaciones y tareas) y pasar a Moodle la corrección
+    // hecha en EduTrack de una nota importada (`integrations/moodle/grade-push.ts`). Esa escritura
+    // va al libro con core_grades_update_grades: mod_assign_save_grade sin la devolución exacta del
+    // profesor se la borra.
+    'gradereport_user_get_grade_items',
+    'mod_assign_get_assignments',
+    'mod_assign_get_grades',
+    'core_grades_update_grades',
 ];
 
 echo "== Servicio externo EduTrack ==\n";
