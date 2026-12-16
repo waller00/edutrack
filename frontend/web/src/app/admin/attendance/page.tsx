@@ -24,6 +24,7 @@ import {
 } from '@/lib/admin/attendance-display'
 import { formatDateInUruguay, formatTimeInUruguay, getTodayYmdInUruguay } from '@/lib/forms/datetime-uy'
 import { getAdminFlashMessageClass } from '@/lib/admin/ui-helpers'
+import { formatLicenseAdminUserDisplayName } from '@/lib/admin/licenses-display'
 import AdminIncidentsPanel from '@/components/admin/AdminIncidentsPanel'
 import AttendanceJustifyModal from '@/components/admin/AttendanceJustifyModal'
 import RegisterStaffMarkDialog, { type RegisterStaffMarkInitial } from '@/components/admin/attendance/RegisterStaffMarkDialog'
@@ -134,12 +135,15 @@ function formatRate(value: unknown): string {
   return `${Number.isFinite(rate) ? rate : 0}%`
 }
 
+/** `name` lo arma `loadUsers`: GET /admin/users da nombre y apellido, no `name`. */
 type User = {
   id: string
   name: string
   email: string
   role: string
   username?: string
+  firstName?: string
+  lastName?: string
 }
 
 type AttendanceStatusOption = AttendanceRecord['status']
@@ -780,9 +784,10 @@ function AdminAttendanceContent() {
   async function loadUsers() {
     try {
       const data = await api<{
-        data: User[]
+        data: Omit<User, 'name'>[]
       }>('/admin/users?pageSize=100')
-      setUsers(data.data)
+      // La lista no trae `name`: sin armarlo, ordenar a las personas rompía toda la pantalla.
+      setUsers(data.data.map((user) => ({ ...user, name: formatLicenseAdminUserDisplayName(user) })))
     } catch (error) {
       console.error('Error cargando usuarios:', error)
     }

@@ -105,7 +105,8 @@ describe('AdminAttendance', () => {
   })
 
   it('no muestra tasa de presencia nula al filtrar por usuario', async () => {
-    const user = { id: 'u1', name: 'Pedro', email: 'p@b.com', role: 'STAFF', username: 'pedro' }
+    // Como lo da GET /admin/users: nombre y apellido, sin `name`.
+    const user = { id: 'u1', firstName: 'Pedro', lastName: 'Gómez', email: 'p@b.com', role: 'STAFF', username: 'pedro' }
 
     mockedApi.mockImplementation(async (url: string) => {
       if (String(url).includes('attendance/all')) {
@@ -131,7 +132,7 @@ describe('AdminAttendance', () => {
     render(<AdminAttendance />)
 
     fireEvent.focus(await screen.findByPlaceholderText('Buscar por nombre o usuario'))
-    fireEvent.click(await screen.findByRole('option', { name: 'Pedro @pedro' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Pedro Gómez @pedro' }))
 
     await waitFor(() => {
       expect(mockedApi).toHaveBeenCalledWith(expect.stringContaining('/attendance/stats?'))
@@ -655,6 +656,30 @@ describe('carga a mano de marcas (Secretaría)', () => {
     await screen.findByRole('heading', { name: 'Asistencia del personal' })
     fireEvent.click(screen.getByRole('button', { name: 'Registrar marca' }))
     expect(await screen.findByRole('dialog', { name: 'Registrar marca' })).toBeInTheDocument()
+  })
+
+  it('con usuarios como los da /admin/users (nombre y apellido, sin `name`) la pantalla abre y ofrece a cada uno por su nombre', async () => {
+    // GET /admin/users no devuelve `name`: ordenar por `a.name.localeCompare` rompía toda la pantalla
+    // ("Application error: a client-side exception has occurred") apenas había dos personas.
+    respond([], (url) =>
+      url.includes('admin/users')
+        ? {
+            data: [
+              { id: 'u-2', firstName: 'Jorge', lastName: 'Pérez', email: 'jorge@liceo.test', role: 'TEACHER' },
+              { id: 'u-1', firstName: 'Ana', lastName: 'Secretaria', email: 'ana@liceo.test', role: 'SECRETARIA' },
+              { id: 'u-3', email: 'sin.nombre@liceo.test', role: 'STAFF' },
+            ],
+          }
+        : undefined,
+    )
+    render(<AdminAttendance />)
+    await screen.findByRole('heading', { name: 'Asistencia del personal' })
+    await waitFor(() => expect(mockedApi.mock.calls.some(([url]) => String(url).includes('admin/users'))).toBe(true))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar marca' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Registrar marca' })
+    const people = within(within(dialog).getByLabelText('Persona')).getAllByRole('option').map((option) => option.textContent)
+    expect(people).toEqual(['Elegí a quién', 'Ana Secretaria', 'Jorge Pérez', 'sin.nombre@liceo.test'])
   })
 
   it('una marca cargada a mano lleva su etiqueta y quién la cargó', async () => {
