@@ -784,7 +784,10 @@ El deploy de producción es **completamente automático**: al hacer push a `main
 
 > **Una CVE nueva frena el deploy.** Arreglarla (Dependabot abre los PRs a `develop`) o, si no
 > aplica o no hay arreglo posible ya, aceptarla en `.trivyignore` con motivo y `exp:`. Nunca una
-> excepción sin vencimiento. Node es la 24 (LTS) en imágenes y CI.
+> excepción sin vencimiento. Node es la 24 (LTS) en imágenes y CI. Una dependencia transitiva
+> cuyo padre no publica versión nueva se fuerza con `overrides` en el `package.json` (así está
+> `unzipper`, que trae `exceljs`: su CVE frenó todo deploy del 13 al 16/12/2026 sin que nadie lo
+> notara; mirar Actions después de cada push a `main`).
 
 > **El `.env` de testing y producción necesita `REDIS_PASSWORD`** (`openssl rand -hex 32`, sólo
 > hex: va dentro de la URL). `docker-compose.cloud.yml` arma `REDIS_URL` con ella y no arranca sin
