@@ -10,6 +10,7 @@ import { todayYmdUruguay } from '@/lib/libreta/absence-day'
 import { confirmDiscard, useUnsavedChangesWarning } from '@/lib/hooks/useUnsavedChangesWarning'
 import GradeSelect from './GradeSelect'
 import ApeGroupBar, { apeReason, type ApeGroup } from './ApeGroupBar'
+import TextHistory from './TextHistory'
 import ConductSelect, { conductText, type ConductOption } from './ConductSelect'
 import ScrollRegion from '@/components/common/ScrollRegion'
 
@@ -199,6 +200,8 @@ export function GroupReportCard({
   const [draft, setDraft] = useState(report.body ?? '')
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  // Sube con cada guardado: el historial se vuelve a pedir con la versión nueva.
+  const [version, setVersion] = useState(0)
 
   useEffect(() => {
     setDraft(report.body ?? '')
@@ -221,6 +224,7 @@ export function GroupReportCard({
         body: JSON.stringify({ body: draft.trim() || null }),
       })
       onSaved(res.data.body)
+      setVersion((v) => v + 1)
       setMessage({ kind: 'ok', text: 'Informe del grupo guardado.' })
     } catch (err) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : 'No se pudo guardar el informe' })
@@ -269,6 +273,8 @@ export function GroupReportCard({
       ) : (
         <p className="whitespace-pre-wrap text-sm text-slate-700">{report.body?.trim() || 'Sin informe cargado.'}</p>
       )}
+      {/* Lo que visa Dirección: con el historial se ve si cambió después del visado. */}
+      <TextHistory key={`${periodId}-${version}`} gradeBookId={gradeBookId} section="group-report" periodId={periodId} />
     </section>
   )
 }

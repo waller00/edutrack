@@ -62,7 +62,7 @@ describe('GradeSheet', () => {
     await waitFor(() => {
       const put = mockedApi.mock.calls.find(([, init]) => (init as any)?.method === 'PUT')
       expect(JSON.parse((put?.[1] as any).body).entries).toEqual([
-        { studentId: 's2', valueHundredths: 900, isAbsent: false, comment: null },
+        { studentId: 's2', valueHundredths: 900, isAbsent: false, comment: '' },
       ])
     })
   })

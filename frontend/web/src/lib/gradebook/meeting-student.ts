@@ -251,7 +251,8 @@ export function correctionRequest(target: CorrectionTarget, values: CorrectionVa
         valueHundredths: ordinal || chosen == null ? null : Number(chosen),
         scaleLevelId: ordinal ? chosen : null,
         isAbsent: values.isAbsent,
-        comment: values.comment.trim() || null,
+        // Vacío lo borra; `null` lo dejaría como estaba.
+        comment: values.comment.trim(),
         reason,
       },
     }

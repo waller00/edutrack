@@ -200,7 +200,8 @@ describe('corrección de administración', () => {
     const values = { value: '700', isAbsent: false, comment: '  ', text: '', reason: ' Error de carga ' }
     expect(correctionRequest({ kind: 'assessment', gradeBookId: 'gb', studentId: 's', assessment: assessment() as never }, values)).toEqual({
       path: '/admin/gradebook/corrections/gradebooks/gb/assessments/a1/students/s',
-      body: { valueHundredths: 700, scaleLevelId: null, isAbsent: false, comment: null, reason: 'Error de carga' },
+      // El comentario vacío se manda vacío: lo borra (`null` lo dejaría como estaba).
+      body: { valueHundredths: 700, scaleLevelId: null, isAbsent: false, comment: '', reason: 'Error de carga' },
     })
     expect(
       correctionRequest({ kind: 'assessment', gradeBookId: 'gb', studentId: 's', assessment: assessment({ scale: ordinal }) as never }, { ...values, value: 'l1' }).body,

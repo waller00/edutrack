@@ -258,7 +258,8 @@ function AddGradeForm({
               studentId: student.studentId,
               valueHundredths: absent ? null : gradeSelectToHundredths(gradeSelect),
               isAbsent: absent,
-              comment: comment.trim() || null,
+              // Vacío lo borra; sin el campo, el comentario queda como estaba.
+              comment: comment.trim(),
             },
           ],
         }),
@@ -494,14 +495,14 @@ function GroupGradeForm({
       }
       const entries = students.flatMap((student) => {
         const cell = cellOf(student.studentId)
-        if (cell.absent) return [{ studentId: student.studentId, valueHundredths: null, isAbsent: true, comment: null }]
+        // Sin `comment`: la planilla del grupo no edita comentarios y no tiene que borrar los que haya.
+        if (cell.absent) return [{ studentId: student.studentId, valueHundredths: null, isAbsent: true }]
         if (cell.grade === '') return []
         return [
           {
             studentId: student.studentId,
             valueHundredths: gradeSelectToHundredths(cell.grade),
             isAbsent: false,
-            comment: null,
           },
         ]
       })
@@ -743,7 +744,8 @@ function EditGradeForm({
               studentId: student.studentId,
               valueHundredths: absent ? null : gradeSelectToHundredths(gradeSelect),
               isAbsent: absent,
-              comment: comment.trim() || null,
+              // Vacío lo borra; sin el campo, el comentario queda como estaba.
+              comment: comment.trim(),
             },
           ],
         }),

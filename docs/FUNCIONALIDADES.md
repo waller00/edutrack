@@ -664,15 +664,32 @@ todavía no se habilita, está cerrado o reabierto, y si al alumno le falta comp
   admiten "no rindió". `npm run seed:fix-gradebook-assessments` (dry-run; `-- --apply`) marca como
   sueltas las notas de la carta cargadas antes, y pasa a 1–12 las evaluaciones manuales de
   bachillerato que se crearon con la escala 1–10.
-- **Historial (§6.2):** toda escritura que cambie una nota ya cargada deja una fila en
-  `GradeRevision` con valor anterior, nuevo, autor, origen y motivo. Reenviar el mismo valor no
-  escribe ni audita. La primera carga no genera revisión. **Borrar una nota** también deja su fila
+- **Historial (§6.2):** toda escritura que cambie una nota deja una fila en `GradeRevision` con
+  valor anterior, nuevo, autor, origen y motivo, en la misma transacción que la nota. **La primera
+  carga también** (`initialEntry`, sin anterior): la fila de la nota guarda sólo al último que la
+  tocó (`gradedBy`), y sin esa revisión se perdía quién la había puesto; no cuenta como corrección.
+  El **comentario** también queda (`commentChanged`, anterior y nuevo): cambiar sólo el comentario
+  ahora se guarda (antes se descartaba en silencio) y no se pasa a Moodle. En `saveGrades` un
+  comentario `null` o ausente no se toca y `''` lo borra: la planilla del grupo manda las notas sin
+  comentario. Reenviar lo mismo no escribe ni audita. **Borrar una nota** también deja su fila
   ("Nota borrada"), y el historial sobrevive al borrado (`onDelete: SetNull`, con `assessmentId` y
   `studentId`); antes se iba en cascada con la nota. **C, R, conducta e informe** tienen su propio
-  historial (`PeriodGradeRevision`): corregir un dato que ya estaba deja lo anterior y lo nuevo, y
-  el origen distingue al docente de una corrección de administración. Los dos cierres validan todo
-  antes de escribir y escriben en una transacción. Se consulta en *Historial de cambios*, en el
-  detalle del alumno en Calificaciones y en el cierre por alumno (`GET /gradebook/:id/history`).
+  historial (`PeriodGradeRevision`): cargar un dato deja quién lo cargó y corregirlo deja lo
+  anterior y lo nuevo (`isCorrection` distingue una cosa de la otra); el origen distingue al docente
+  de una corrección de administración. Los dos cierres validan todo antes de escribir y escriben en
+  una transacción. Se consulta en *Historial de cambios*, en el detalle del alumno en Calificaciones
+  y en el cierre por alumno (`GET /gradebook/:id/history`). Lo cargado antes de este cambio
+  (diciembre de 2026) no tiene la fila de su primera carga: su historial empieza en el primer cambio.
+- **Datos de una evaluación (§6.2):** editar el tramo, la escala, la fecha, el título, el tipo, la
+  descripción o las notas de una evaluación deja `AssessmentRevision` con el antes y el después (del
+  tramo, la escala y el tipo, también el nombre que tenían), en la misma transacción. También cuando
+  reimportar de Moodle le cambia el tipo o la revive en otro tramo (origen `MOODLE_IMPORT`). Se ve en
+  el *Historial de cambios* de cada alumno de esa evaluación; la auditoría (`ASSESSMENT_UPDATED`)
+  sólo nombra los campos.
+- **Planificación e informe del grupo:** son textos que cada guardado reemplaza. Cada parte que
+  cambia deja `GradeBookTextRevision` con el texto anterior y el nuevo, quién y cuándo, en la misma
+  transacción. *Historial de cambios* al pie de Planificación y del informe del grupo (también en
+  el visado, donde se ve si el texto cambió después de visarlo; `GET /gradebook/:id/text-history`).
 - **Ventana de edición:** el docente edita durante `gradebookEditWindowDays` (30 por defecto) desde
   la fecha de la evaluación. Después sólo `gradebook.manage`, y esa escritura se audita esperando
   el write y se marca con origen `ADMIN_CORRECTION`.

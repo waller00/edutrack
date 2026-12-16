@@ -102,19 +102,20 @@ describe('invalidCells', () => {
 describe('toSavePayload', () => {
   it('manda sólo lo que cambió', () => {
     const d = setInput(draft(), 's2', '9')
+    // El comentario va tal cual está en la celda: vacío lo borra, igual no cambia nada.
     expect(toSavePayload(d)).toEqual([
-      { studentId: 's2', valueHundredths: 900, isAbsent: false, comment: null },
+      { studentId: 's2', valueHundredths: 900, isAbsent: false, comment: '' },
     ])
   })
 
   it('un ausente va sin valor', () => {
     const d = toggleAbsent(draft(), 's2')
-    expect(toSavePayload(d)).toEqual([{ studentId: 's2', valueHundredths: null, isAbsent: true, comment: null }])
+    expect(toSavePayload(d)).toEqual([{ studentId: 's2', valueHundredths: null, isAbsent: true, comment: '' }])
   })
 
   it('borrar una nota se manda como null, no se omite', () => {
     const d = setInput(draft(), 's1', '')
-    expect(toSavePayload(d)).toEqual([{ studentId: 's1', valueHundredths: null, isAbsent: false, comment: null }])
+    expect(toSavePayload(d)).toEqual([{ studentId: 's1', valueHundredths: null, isAbsent: false, comment: '' }])
   })
 
   it('sin cambios no manda nada', () => {
