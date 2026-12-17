@@ -19,6 +19,7 @@ import { useOptionalAuth } from '@/contexts/AuthContext'
 import { hasPermission } from '@/lib/auth/permissions'
 import { withSchoolYear } from '@/lib/admin/school-year-query'
 import ModuleHeader from '@/components/common/ModuleHeader'
+import ConfirmDialog from '@/components/common/ConfirmDialog'
 import { focusOnMount } from '@/lib/forms/focus-on-mount'
 
 type CourseDraft = {
@@ -55,6 +56,9 @@ function CoursesContent() {
   const [courses, setCourses] = useState<CourseRow[]>([])
   const [coursesLoading, setCoursesLoading] = useState(true)
   const [msg, setMsg] = useState('')
+  /** Quitar una asignatura del plan: primero del curso; si es de todo el nivel, se pregunta aparte. */
+  const [subjectRemoval, setSubjectRemoval] = useState<{ subject: SubjectRow; levelWide: string | null } | null>(null)
+  const [subjectRemovalPending, setSubjectRemovalPending] = useState(false)
   const [courseDraft, setCourseDraft] = useState<CourseDraft>(emptyCourseDraft())
   const [creatingCourse, setCreatingCourse] = useState(false)
   const [courseSearch, setCourseSearch] = useState('')
@@ -288,15 +292,16 @@ function CoursesContent() {
   async function updateSubject(id: string, draft: SubjectDraft) {
     if (!selectedCourse) return
     setMsg('')
+    const assignmentId = subjects.find((s) => s.id === id)?.assignmentId
     try {
-      await api(adminPath(`/courses/${selectedCourse.id}/subjects/${id}`), {
+      // Sólo lo del catálogo (el formulario edita el nombre). Antes mandaba también el estado y el
+      // orden de la asignatura, que el servidor aplicaba a una asignación cualquiera.
+      await api(adminPath(`/courses/${selectedCourse.id}/subjects/${id}${assignmentId ? `?assignmentId=${assignmentId}` : ''}`), {
         method: 'PUT',
         body: JSON.stringify({
           name: draft.name.trim(),
           code: draft.code.trim() || null,
           description: draft.description.trim() || null,
-          sortOrder: Number(draft.sortOrder) || 0,
-          isActive: draft.isActive,
         }),
       })
       await loadSubjects(selectedCourse.id)
@@ -307,16 +312,36 @@ function CoursesContent() {
     }
   }
 
-  async function removeSubject(id: string) {
-    if (!selectedCourse) return
-    if (!confirm('¿Eliminar esta asignatura del plan?')) return
+  function removeSubject(id: string) {
+    const subject = subjects.find((s) => s.id === id)
+    if (!selectedCourse || !subject) return
+    setSubjectRemoval({ subject, levelWide: null })
+  }
+
+  async function confirmSubjectRemoval() {
+    if (!selectedCourse || !subjectRemoval) return
+    const { subject, levelWide } = subjectRemoval
+    setSubjectRemovalPending(true)
     setMsg('')
     try {
-      await api(adminPath(`/courses/${selectedCourse.id}/subjects/${id}`), { method: 'DELETE' })
+      const params = new URLSearchParams()
+      if (subject.assignmentId) params.set('assignmentId', subject.assignmentId)
+      if (levelWide) params.set('alcance', 'nivel')
+      const query = params.toString()
+      await api(adminPath(`/courses/${selectedCourse.id}/subjects/${subject.id}${query ? `?${query}` : ''}`), { method: 'DELETE' })
+      setSubjectRemoval(null)
       await loadSubjects(selectedCourse.id)
-      onMessage('Asignatura quitada del plan.')
+      onMessage(levelWide ? 'Asignatura quitada del plan de todo el nivel.' : 'Asignatura quitada del plan.')
     } catch (e: unknown) {
-      setMsg((e as Error)?.message || 'No se pudo quitar la asignatura.')
+      const error = e as Error & { status?: number; data?: { code?: string; message?: string } }
+      if (!levelWide && error.status === 409 && error.data?.code === 'LEVEL_WIDE_SUBJECT') {
+        setSubjectRemoval({ subject, levelWide: error.data.message ?? error.message })
+        return
+      }
+      setSubjectRemoval(null)
+      setMsg(error?.message || 'No se pudo quitar la asignatura.')
+    } finally {
+      setSubjectRemovalPending(false)
     }
   }
 
@@ -661,6 +686,27 @@ function CoursesContent() {
             )}
           </section>
         </div>
+        {subjectRemoval && selectedCourse ? (
+          <ConfirmDialog
+            title={
+              subjectRemoval.levelWide
+                ? `«${subjectRemoval.subject.name}» es de todo el nivel`
+                : `Quitar «${subjectRemoval.subject.name}» del plan`
+            }
+            message={
+              subjectRemoval.levelWide
+                ? `${subjectRemoval.levelWide}\nSi la quitás, sale del plan de todos esos cursos. Lo ya cargado (clases, libretas, notas) no se borra.`
+                : `Deja de estar en el plan de ${courseShortLabel(selectedCourse.name)}. Sigue en los otros cursos, y lo ya cargado (clases, libretas, notas) no se borra.`
+            }
+            confirmLabel={subjectRemoval.levelWide ? 'Quitar de todo el nivel' : 'Quitar del plan'}
+            cancelLabel="Volver"
+            pending={subjectRemovalPending}
+            onConfirm={() => void confirmSubjectRemoval()}
+            onCancel={() => {
+              if (!subjectRemovalPending) setSubjectRemoval(null)
+            }}
+          />
+        ) : null}
       </main>
   )
 }

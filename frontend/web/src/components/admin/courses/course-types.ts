@@ -24,9 +24,13 @@ export type SubjectRow = {
   courseId: string
   associationType?: string | null
   orientationId?: string | null
+  /** La asignación que muestra la lista: quitar o cambiar el plan desde el curso toca sólo esa. */
+  assignmentId?: string | null
   assignmentIsActive?: boolean | null
   assignmentIsOffered?: boolean | null
   visibleInFilters?: boolean | null
+  /** En cuántos cursos más está (cualquier ciclo): el nombre es del catálogo y cambia también ahí. */
+  otherCourses?: number
 }
 
 export type OrientationRow = {

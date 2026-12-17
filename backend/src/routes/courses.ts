@@ -5,6 +5,7 @@ import { prisma } from '../db/prisma.js'
 import { authGuard, requireAnyPermission, requirePermission, userPermissionScope } from '../middlewares/auth.js'
 import type { JwtPayload } from '../types.js'
 import { ensureCourseOffering, getActiveSchoolYearId, resolveSchoolYearIdForList } from '../services/school-year-service.js'
+import { compareCodeUnits } from '../lib/strings.js'
 
 const r = Router()
 
@@ -665,6 +666,91 @@ r.delete('/:courseId/orientations/:courseOrientationId', authGuard, requirePermi
 })
 
 /** Asignaturas de un curso (tabla `asignaturas`). */
+type PlanAssignment = {
+  id: string
+  courseId: string | null
+  level: string | null
+  orientationId: string | null
+  schoolYearId: string | null
+}
+
+const optionalUuid = (value: unknown): string | null =>
+  typeof value === 'string' && z.string().uuid().safeParse(value).success ? value : null
+
+/**
+ * La asignación de una asignatura que la lista de un curso muestra para ese ciclo: la que elige
+ * `GET /:courseId/subjects` y devuelve como `assignmentId` (la pantalla la manda). Quitar,
+ * desactivar u ordenar desde un curso toca sólo esa. Antes se tomaba cualquiera (`take: 1`, sin
+ * orden: podía ser la de otro ciclo o la de todo el nivel, y reactivarla) y quitar apagaba además
+ * las de todo el nivel, de cualquier nivel: la asignatura desaparecía de los otros cursos.
+ */
+async function resolvePlanAssignment(params: {
+  subjectId: string
+  courseId: string
+  level: string | null
+  schoolYearId: string | null
+  assignmentId: string | null
+  orientationId: string | null
+}): Promise<PlanAssignment | null> {
+  const rows: PlanAssignment[] = await (prisma as any).subjectCourseAssignment.findMany({
+    where: {
+      subjectId: params.subjectId,
+      OR: [
+        { courseId: params.courseId },
+        ...(params.level ? [{ level: params.level, courseId: null, orientationId: null }] : []),
+      ],
+    },
+    select: { id: true, courseId: true, level: true, orientationId: true, schoolYearId: true },
+  })
+  if (params.assignmentId) return rows.find((row) => row.id === params.assignmentId) ?? null
+  // Sin id (otro cliente): la del curso antes que la del nivel, la de la orientación pedida (o la
+  // común) y la del ciclo antes que la de todos los ciclos.
+  const candidates = rows.filter(
+    (row) => !params.schoolYearId || row.schoolYearId === params.schoolYearId || row.schoolYearId === null,
+  )
+  const rank = (row: PlanAssignment) =>
+    (row.courseId === params.courseId ? 0 : 4) +
+    (row.orientationId === params.orientationId ? 0 : 2) +
+    (row.schoolYearId === params.schoolYearId ? 0 : 1)
+  return candidates.sort((a, b) => rank(a) - rank(b) || compareCodeUnits(a.id, b.id))[0] ?? null
+}
+
+/** Una asignación de todo el nivel no se cambia desde un curso sin decirlo (`?alcance=nivel`). */
+async function levelWideConflict(target: PlanAssignment, query: Request['query']) {
+  if (target.courseId !== null || query.alcance === 'nivel') return null
+  const courses = target.level ? await prisma.course.count({ where: { level: target.level as any, isActive: true } }) : 0
+  return {
+    code: 'LEVEL_WIDE_SUBJECT',
+    level: target.level,
+    courses,
+    message: `Esta asignatura está en el plan de todo el nivel${target.level ? ` ${target.level}` : ''} (${courses} cursos): cambiarla desde un curso la cambia en todos.`,
+  }
+}
+
+/**
+ * En cuántos cursos más está cada asignatura (cualquier ciclo). El nombre es del catálogo: la
+ * pantalla avisa al renombrar que cambia también ahí.
+ */
+async function otherCoursesBySubject(subjectIds: string[], courseId: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  if (subjectIds.length === 0) return out
+  const rows: Array<{ subjectId: string; courseId: string | null; level: string | null }> =
+    await (prisma as any).subjectCourseAssignment.findMany({
+      where: { subjectId: { in: subjectIds } },
+      select: { subjectId: true, courseId: true, level: true },
+    })
+  const seen = new Map<string, Set<string>>()
+  for (const row of rows) {
+    if (row.courseId === courseId) continue
+    const key = row.courseId ?? `nivel:${row.level ?? ''}`
+    const set = seen.get(row.subjectId) ?? new Set<string>()
+    set.add(key)
+    seen.set(row.subjectId, set)
+  }
+  for (const [subjectId, set] of seen) out.set(subjectId, set.size)
+  return out
+}
+
 r.get('/:courseId/subjects', authGuard, requirePermission('courses.read'), async (req, res) => {
   try {
     const user = req.user
@@ -793,6 +879,11 @@ r.get('/:courseId/subjects', authGuard, requirePermission('courses.read'), async
         }
       })
       .filter(Boolean)
+    if (showInactive) {
+      const shared = await otherCoursesBySubject((rows as any[]).map((row) => row.id), course.id)
+      res.json((rows as any[]).map((row) => ({ ...row, otherCourses: shared.get(row.id) ?? 0 })))
+      return
+    }
     res.json(rows)
   } catch (e) {
     console.error('Error listando asignaturas:', e)
@@ -900,31 +991,32 @@ r.put('/:courseId/subjects/:subjectId', authGuard, requirePermission('courses.ma
         detail: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(' · '),
       })
     }
-    const courseOfferingId = await resolveCourseOfferingIdFromQuery(course.id, viewer, req.query)
-    const subjectWhere: any = {
-      id: sid.data,
-      OR: [
-        { courseId: course.id },
-        { courseAssignments: { some: { courseId: course.id } } },
-        { courseAssignments: { some: { level: { not: null }, courseId: null } } },
-      ],
-    }
-    if (courseOfferingId) {
-      subjectWhere.AND = [{ OR: [{ courseOfferingId }, { courseOfferingId: null }, { courseAssignments: { some: { courseId: course.id } } }] }]
-    }
     const existing = await (prisma.subject as any).findFirst({
-      where: subjectWhere,
-      select: {
-        id: true,
-        courseAssignments: {
-          where: { OR: [{ courseId: course.id }, { level: { not: null }, courseId: null }] },
-          select: { id: true },
-          take: 1,
-        },
-      },
+      where: { id: sid.data },
+      select: { id: true, courseId: true },
     })
     if (!existing) return res.status(404).json({ message: 'Asignatura no encontrada' })
+    const fullCourse = await (prisma as any).course.findUnique({ where: { id: course.id }, select: { level: true } })
+    const target = await resolvePlanAssignment({
+      subjectId: existing.id,
+      courseId: course.id,
+      level: fullCourse?.level ?? null,
+      schoolYearId: await schoolYearIdFor(viewer, req.query),
+      assignmentId: optionalUuid(req.body?.assignmentId ?? req.query.assignmentId),
+      orientationId: optionalUuid(req.query.orientationId),
+    })
+    // Una asignatura vieja del curso (sin asignaciones) es sólo de él.
+    const ownsSubject = !target && existing.courseId === course.id
+    if (!target && !ownsSubject) return res.status(404).json({ message: 'Asignatura no encontrada en el plan de este curso' })
+
     const data = parsed.data
+    // Nombre, código y descripción son del catálogo (la misma asignatura en todos los cursos y
+    // ciclos: separarla partiría sus libretas). Estado y orden son del plan de este curso.
+    const planChange =
+      data.sortOrder !== undefined || data.isActive !== undefined || data.associationType !== undefined || data.orientationId !== undefined
+    const conflict = planChange && target ? await levelWideConflict(target, req.query) : null
+    if (conflict) return res.status(409).json(conflict)
+
     const updated = await prisma.$transaction(async (tx) => {
       const subject = await (tx as any).subject.update({
         where: { id: existing.id },
@@ -932,8 +1024,8 @@ r.put('/:courseId/subjects/:subjectId', authGuard, requirePermission('courses.ma
           ...(data.name !== undefined ? { name: data.name } : {}),
           ...(data.code !== undefined ? { code: data.code } : {}),
           ...(data.description !== undefined ? { description: data.description } : {}),
-          ...(data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
-          ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+          ...(ownsSubject && data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
+          ...(ownsSubject && data.isActive !== undefined ? { isActive: data.isActive } : {}),
         },
         select: {
           id: true,
@@ -948,20 +1040,18 @@ r.put('/:courseId/subjects/:subjectId', authGuard, requirePermission('courses.ma
           updatedAt: true,
         },
       })
-      const assignmentId = existing.courseAssignments?.[0]?.id
-      if (assignmentId) {
+      if (target && planChange) {
         await (tx as any).subjectCourseAssignment.update({
-          where: { id: assignmentId },
+          where: { id: target.id },
           data: {
             ...(data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
-            ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
-            ...(data.isActive !== undefined ? { isOffered: data.isActive, visibleInFilters: data.isActive } : {}),
+            ...(data.isActive !== undefined ? { isActive: data.isActive, isOffered: data.isActive, visibleInFilters: data.isActive } : {}),
             ...(data.associationType !== undefined ? { associationType: data.associationType } : {}),
             ...(data.orientationId !== undefined ? { orientationId: data.orientationId } : {}),
           },
         })
       }
-      return { ...subject, courseId: subject.courseId ?? course.id }
+      return { ...subject, courseId: subject.courseId ?? course.id, assignmentId: target?.id ?? null }
     })
     res.json(updated)
   } catch (e) {
@@ -970,6 +1060,11 @@ r.put('/:courseId/subjects/:subjectId', authGuard, requirePermission('courses.ma
   }
 })
 
+/**
+ * Quitar una asignatura del plan de un curso: sólo la asignación que la lista muestra (la de ese
+ * curso y ese ciclo). Lo cargado sigue (eventos, libretas). Una de todo el nivel se quita sólo
+ * con `?alcance=nivel`: la pantalla lo pregunta, porque la saca de todos los cursos del nivel.
+ */
 r.delete('/:courseId/subjects/:subjectId', authGuard, requirePermission('courses.manage', 'all'), async (req, res) => {
   try {
     const user = req.user
@@ -977,35 +1072,38 @@ r.delete('/:courseId/subjects/:subjectId', authGuard, requirePermission('courses
     const cid = z.string().uuid().safeParse(req.params.courseId)
     const sid = z.string().uuid().safeParse(req.params.subjectId)
     if (!cid.success || !sid.success) return res.status(400).json({ message: 'Identificador inválido' })
-    const course = await findCourseVisibleToUser(cid.data, await catalogViewer(user), req.query)
+    const viewer = await catalogViewer(user)
+    const course = await findCourseVisibleToUser(cid.data, viewer, req.query)
     if (!course) return res.status(404).json({ message: 'Curso no encontrado' })
     const existing = await (prisma.subject as any).findFirst({
-      where: {
-        id: sid.data,
-        OR: [
-          { courseId: course.id },
-          { courseAssignments: { some: { courseId: course.id } } },
-          { courseAssignments: { some: { level: { not: null }, courseId: null } } },
-        ],
-      },
-      select: {
-        id: true,
-        courseAssignments: {
-          where: { OR: [{ courseId: course.id }, { level: { not: null }, courseId: null }] },
-          select: { id: true },
-        },
-      },
+      where: { id: sid.data },
+      select: { id: true, courseId: true },
     })
     if (!existing) return res.status(404).json({ message: 'Asignatura no encontrada' })
-    if (existing.courseAssignments?.length) {
-      await (prisma as any).subjectCourseAssignment.updateMany({
-        where: { id: { in: existing.courseAssignments.map((a: any) => a.id) } },
-        data: { isActive: false, isOffered: false, visibleInFilters: false },
-      })
-    } else {
+    const fullCourse = await (prisma as any).course.findUnique({ where: { id: course.id }, select: { level: true } })
+    const target = await resolvePlanAssignment({
+      subjectId: existing.id,
+      courseId: course.id,
+      level: fullCourse?.level ?? null,
+      schoolYearId: await schoolYearIdFor(viewer, req.query),
+      assignmentId: optionalUuid(req.query.assignmentId),
+      orientationId: optionalUuid(req.query.orientationId),
+    })
+    if (!target) {
+      // Una asignatura vieja del curso (sin asignaciones) es sólo de él.
+      if (existing.courseId !== course.id) {
+        return res.status(404).json({ message: 'Asignatura no encontrada en el plan de este curso' })
+      }
       await (prisma.subject as any).update({ where: { id: existing.id }, data: { isActive: false } })
+      return res.json({ ok: true, scope: 'COURSE' })
     }
-    res.json({ ok: true })
+    const conflict = await levelWideConflict(target, req.query)
+    if (conflict) return res.status(409).json(conflict)
+    await (prisma as any).subjectCourseAssignment.update({
+      where: { id: target.id },
+      data: { isActive: false, isOffered: false, visibleInFilters: false },
+    })
+    res.json({ ok: true, scope: target.courseId ? 'COURSE' : 'LEVEL' })
   } catch (e) {
     console.error('Error eliminando asignatura:', e)
     res.status(500).json({ message: 'Error interno del servidor' })

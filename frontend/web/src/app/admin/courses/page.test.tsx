@@ -96,6 +96,7 @@ const subject = (
   courseId: 'c1',
   orientationId,
   associationType: orientationId ? 'ORIENTACION' : 'TRONCO_COMUN_CURSO',
+  assignmentId: `as-${id}`,
   assignmentIsActive: active,
 })
 let courses: CourseRow[]
@@ -591,7 +592,7 @@ describe('Orientaciones y asignaturas', () => {
     },
   )
 
-  it('edita asignaturas conservando sus demás datos', async () => {
+  it('edita el nombre sin mandar el estado ni el orden (son del plan de cada curso)', async () => {
     render(<AdminCoursesPage />)
     await selectFirst()
     fireEvent.click(screen.getByRole('button', { name: 'Editar Matemática' }))
@@ -604,13 +605,24 @@ describe('Orientaciones y asignaturas', () => {
       name: 'Matemáticas',
       code: 'MAT',
       description: 'Programa vigente',
-      sortOrder: 3,
-      isActive: true,
     })
+    expect(mutations()[0][0]).toBe(
+      '/courses/c1/subjects/s1?assignmentId=as-s1&all=1&includeNotOffered=1&schoolYearId=y1',
+    )
   })
 
-  it('mantiene confirmación antes de quitar una asignatura desde el menú', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  it('al renombrar una asignatura que tienen otros cursos, avisa que cambia también ahí', async () => {
+    subjects[0] = { ...subjects[0], otherCourses: 4 }
+    render(<AdminCoursesPage />)
+    await selectFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar Matemática' }))
+    expect(
+      screen.getByText('Es del catálogo: el nombre nuevo se ve también en los otros 4 cursos que la tienen.'),
+    ).toBeInTheDocument()
+  })
+
+  it('quitar una asignatura pregunta con un diálogo de EduTrack y quita sólo la del curso', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm')
     render(<AdminCoursesPage />)
     await selectFirst()
     fireEvent.click(
@@ -619,15 +631,50 @@ describe('Orientaciones y asignaturas', () => {
       }),
     )
     fireEvent.click(screen.getByRole('button', { name: 'Quitar del plan' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Quitar «Matemática» del plan' })
+    expect(dialog).toHaveTextContent('Sigue en los otros cursos')
+    expect(mutations()).toHaveLength(0)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Quitar del plan' }))
     await waitFor(() =>
       expect(screen.queryByText('Matemática')).not.toBeInTheDocument(),
     )
-    expect(window.confirm).toHaveBeenCalledWith(
-      '¿Eliminar esta asignatura del plan?',
-    )
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(mutations()[0][0]).toBe(
-      '/courses/c1/subjects/s1?all=1&includeNotOffered=1&schoolYearId=y1',
+      '/courses/c1/subjects/s1?assignmentId=as-s1&all=1&includeNotOffered=1&schoolYearId=y1',
     )
+  })
+
+  it('si es de todo el nivel, lo dice y la quita de todos sólo si se confirma de nuevo', async () => {
+    const base = mockedApi.getMockImplementation()!
+    let first = true
+    mockedApi.mockImplementation(async (url, options) => {
+      if (options?.method === 'DELETE' && first) {
+        first = false
+        const error = new Error('Esta asignatura está en el plan de todo el nivel EMS (6 cursos): cambiarla desde un curso la cambia en todos.') as Error & {
+          status?: number
+          data?: unknown
+        }
+        error.status = 409
+        error.data = { code: 'LEVEL_WIDE_SUBJECT', message: error.message, courses: 6 }
+        throw error
+      }
+      return base(url, options)
+    })
+    render(<AdminCoursesPage />)
+    await selectFirst()
+    fireEvent.click(screen.getByRole('button', { name: 'Más acciones de asignatura Matemática' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar del plan' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog', { name: 'Quitar «Matemática» del plan' })).getByRole('button', { name: 'Quitar del plan' }),
+    )
+
+    const levelDialog = await screen.findByRole('dialog', { name: '«Matemática» es de todo el nivel' })
+    expect(levelDialog).toHaveTextContent('todo el nivel EMS (6 cursos)')
+    fireEvent.click(within(levelDialog).getByRole('button', { name: 'Quitar de todo el nivel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    const deletes = mutations().filter(([, options]) => options?.method === 'DELETE')
+    expect(deletes).toHaveLength(2)
+    expect(String(deletes[1][0])).toContain('alcance=nivel')
   })
 })
 

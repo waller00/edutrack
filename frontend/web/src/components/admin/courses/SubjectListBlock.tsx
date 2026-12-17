@@ -15,7 +15,7 @@ type Props = {
   addLabel: string
   onCreate: (draft: SubjectDraft) => Promise<void>
   onUpdate: (id: string, draft: SubjectDraft) => Promise<void>
-  onRemove: (id: string) => Promise<void>
+  onRemove: (id: string) => void | Promise<void>
   readOnly?: boolean
   showStatus?: boolean
 }
@@ -94,6 +94,7 @@ export default function SubjectListBlock({
                   onSave={() => void handleSave(s.id)}
                   busy={busy}
                   saveLabel="Guardar"
+                  hint={sharedNameHint(s.otherCourses ?? 0)}
                 />
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -159,6 +160,17 @@ export default function SubjectListBlock({
   )
 }
 
+/**
+ * La asignatura es del catálogo: la misma en todos los cursos y ciclos (separarla partiría sus
+ * libretas). Renombrarla desde un curso la renombra en todos, y la pantalla lo dice antes.
+ */
+export function sharedNameHint(otherCourses: number): string | undefined {
+  if (otherCourses <= 0) return undefined
+  return otherCourses === 1
+    ? 'Es del catálogo: el nombre nuevo se ve también en el otro curso que la tiene.'
+    : `Es del catálogo: el nombre nuevo se ve también en los otros ${otherCourses} cursos que la tienen.`
+}
+
 function SubjectForm({
   draft,
   onChange,
@@ -166,6 +178,7 @@ function SubjectForm({
   onSave,
   busy,
   saveLabel,
+  hint,
 }: {
   draft: SubjectDraft
   onChange: (d: SubjectDraft) => void
@@ -173,6 +186,7 @@ function SubjectForm({
   onSave: () => void
   busy: boolean
   saveLabel: string
+  hint?: string
 }) {
   return (
     <div className="grid gap-2">
@@ -185,6 +199,7 @@ function SubjectForm({
           placeholder="Ej. Matemática"
         />
       </label>
+      {hint ? <p className="text-xs text-amber-700">{hint}</p> : null}
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
