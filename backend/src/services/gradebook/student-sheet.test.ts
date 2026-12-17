@@ -42,6 +42,21 @@ describe('currentAccommodations', () => {
     expect(currentAccommodations([accommodation({ validFrom: NOW })], NOW)).toHaveLength(1)
   })
 
+  it('vence y empieza por día de Uruguay, no a las 21 h de la víspera', () => {
+    // La pantalla guarda el día elegido a las 00:00 UTC.
+    const until18 = accommodation({ validUntil: new Date('2026-12-18T00:00:00Z') })
+    const from18 = accommodation({ validFrom: new Date('2026-12-18T00:00:00Z') })
+    const night17 = new Date('2026-12-18T01:00:00Z') // 17/12, 22:00
+    const night18 = new Date('2026-12-19T01:00:00Z') // 18/12, 22:00
+    const morning19 = new Date('2026-12-19T12:00:00Z')
+
+    expect(currentAccommodations([until18], night17)).toHaveLength(1)
+    expect(currentAccommodations([until18], night18)).toHaveLength(1)
+    expect(currentAccommodations([until18], morning19)).toEqual([])
+    expect(currentAccommodations([from18], night17)).toEqual([])
+    expect(currentAccommodations([from18], night18)).toHaveLength(1)
+  })
+
   it('deja pasar sólo las vigentes de un conjunto mezclado', () => {
     const rows = [
       accommodation({ id: 'vigente' }),

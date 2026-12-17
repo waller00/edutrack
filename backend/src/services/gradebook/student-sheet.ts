@@ -9,6 +9,8 @@
  * —que el docente no tiene— y devuelve la trayectoria de todos los años.
  */
 
+import { uruguayYmdOfInstant } from '../../config/app-timezone.js'
+
 export type AccommodationRow = {
   id: string
   kind: string
@@ -25,7 +27,9 @@ export type AccommodationValidity = {
 }
 
 /**
- * Adecuaciones vigentes a la fecha.
+ * Adecuaciones vigentes a la fecha, por día y no por hora: «vence el 18» vale todo el 18. Las fechas
+ * se guardan a las 00:00 UTC del día elegido, que en Uruguay son las 21 h de la víspera: comparadas por
+ * hora, el chip ADEC desaparecía un día antes.
  *
  * Una vencida deja de mostrarse pero no se borra: el historial importa, y que el docente de este
  * año no la vea no significa que no haya existido. Sin fechas se considera vigente — es el caso
@@ -35,9 +39,11 @@ export function currentAccommodations<T extends AccommodationValidity>(
   rows: readonly T[],
   now: Date = new Date(),
 ): T[] {
+  const today = uruguayYmdOfInstant(now)
+  const dayOf = (date: Date) => date.toISOString().slice(0, 10)
   return rows.filter((row) => {
-    if (row.validFrom && row.validFrom > now) return false
-    if (row.validUntil && row.validUntil < now) return false
+    if (row.validFrom && dayOf(row.validFrom) > today) return false
+    if (row.validUntil && dayOf(row.validUntil) < today) return false
     return true
   })
 }
