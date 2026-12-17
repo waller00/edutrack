@@ -404,7 +404,13 @@ export default function VisadoDireccionSection() {
                 </Link>
               </p>
             </div>
-            <CierreGrupoTable key={selected.period.id} gradeBookId={gradeBookId} periodId={selected.period.id} readOnly />
+            {/* Con la fecha de cierre en la clave: si al recargar es otro cierre, la tabla se vuelve a pedir. */}
+            <CierreGrupoTable
+              key={`${selected.period.id}|${selected.closedAt ?? ''}`}
+              gradeBookId={gradeBookId}
+              periodId={selected.period.id}
+              readOnly
+            />
             <Seguimiento gradeBookId={gradeBookId} />
           </section>
 

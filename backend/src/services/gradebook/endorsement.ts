@@ -2,7 +2,9 @@
  * Visado de la libreta (RF-080 a RF-083).
  *
  * El historial es **append-only**: el estado vigente de cada sección es su última fila. Una
- * observación posterior a un visado no lo borra, lo sucede. Todo acá es lógica pura.
+ * observación posterior a un visado no lo borra, lo sucede. Y un visado vale para el cierre que se
+ * miró: si la libreta se reabre o se vuelve a cerrar, queda en el historial pero deja de valer
+ * (`standingStates`). Todo acá es lógica pura.
  */
 
 export type Section = 'GRADES' | 'CLOSURE' | 'JUDGEMENTS' | 'PLANNING' | 'GROUP_REPORT' | 'ALL'
@@ -69,8 +71,47 @@ export function currentStates<T extends EndorsementRow>(rows: readonly T[]): Map
   return latest
 }
 
+/** Lo que hace falta del período para saber si un visado sigue valiendo. */
+export type EndorsedPeriod = { status: string; closedAt: Date | null }
+
+/** ¿Sigue valiendo este visado? Sólo si es del cierre de hoy y nadie observó nada después. */
+function endorsementStands(endorsement: EndorsementRow, rows: readonly EndorsementRow[], period: EndorsedPeriod): boolean {
+  if (period.status !== 'CLOSED') return false
+  const endorsedAt = endorsement.occurredAt.getTime()
+  if (period.closedAt && period.closedAt.getTime() > endorsedAt) return false
+  // El del período cubre todas sus partes: observar cualquiera después lo deja sin efecto.
+  return endorsement.section !== 'ALL' || !rows.some((row) => row.status === 'OBSERVED' && row.occurredAt.getTime() > endorsedAt)
+}
+
+/**
+ * Estado de cada sección contando sólo los visados que siguen valiendo; es el que se muestra y con
+ * el que se decide.
+ *
+ * Visar es dar por bueno un cierre que se miró. Con `currentStates` solo, una libreta visada que se
+ * reabría y se volvía a cerrar seguía "Visada" con notas que nadie había revisado, y sin botón para
+ * visarla de nuevo. Una observación, en cambio, sigue viva hasta que se da por corregida.
+ */
+export function standingStates<T extends EndorsementRow>(rows: readonly T[], period: EndorsedPeriod): Map<Section, T> {
+  const states = currentStates(rows)
+  for (const [section, row] of [...states]) {
+    if (row.status === 'ENDORSED' && !endorsementStands(row, rows, period)) states.delete(section)
+  }
+  return states
+}
+
+/** Cuándo se había visado el período, si ese visado ya no vale: la pantalla lo dice al revisarla. */
+export function lapsedEndorsementAt(rows: readonly EndorsementRow[], period: EndorsedPeriod): Date | null {
+  const last = currentStates(rows).get('ALL')
+  return last?.status === 'ENDORSED' && !endorsementStands(last, rows, period) ? last.occurredAt : null
+}
+
 export function statusOf(states: ReadonlyMap<Section, EndorsementRow>, section: Section): Status {
   return states.get(section)?.status ?? 'PENDING'
+}
+
+/** ¿El período está visado hoy, con un visado que sigue valiendo? */
+export function isEndorsed(rows: readonly EndorsementRow[], period: EndorsedPeriod): boolean {
+  return statusOf(standingStates(rows, period), 'ALL') === 'ENDORSED'
 }
 
 export type ActorScopes = {
@@ -89,7 +130,8 @@ export type ActorScopes = {
  * modificables por Inspección"*— es la primera: **sobre una sección ya visada sólo puede escribir
  * quien tiene `gradebook.endorse`**. Como el historial es append-only y el estado vigente es la
  * última fila, sin esto una observación de Inspección (o de Adscripción) revertiría de hecho el
- * visado de Dirección sin tener la atribución para hacerlo.
+ * visado de Dirección sin tener la atribución para hacerlo. Con el período visado, `currentStatus`
+ * es `ENDORSED` para cualquiera de sus partes (`statusToChange`).
  */
 export function assertCanTransition(params: {
   currentStatus: Status
@@ -102,7 +144,7 @@ export function assertCanTransition(params: {
     throw new EndorsementError(
       403,
       'ENDORSED_BY_DIRECTION',
-      'La sección ya fue visada por Dirección: sólo Dirección puede modificar ese estado.',
+      'Dirección ya la visó: sólo Dirección puede cambiar ese estado.',
     )
   }
 
@@ -125,6 +167,29 @@ export function assertCanTransition(params: {
   if (nextStatus === 'PENDING') {
     throw new EndorsementError(400, 'INVALID_TRANSITION', 'No se puede volver a "pendiente" a mano.')
   }
+}
+
+/**
+ * El estado que se cambia al escribir en una sección: el suyo, salvo que el período entero esté
+ * visado. Visar el período no deja una fila en cada parte, y mirando sólo la de la parte,
+ * Adscripción podía observar una libreta que Dirección ya había visado.
+ */
+export function statusToChange(states: ReadonlyMap<Section, EndorsementRow>, section: Section): Status {
+  return statusOf(states, 'ALL') === 'ENDORSED' ? 'ENDORSED' : statusOf(states, section)
+}
+
+/**
+ * ¿Se decide sobre el cierre que se miró? La pantalla manda la fecha de cierre que tenía adelante:
+ * si mientras tanto la libreta se reabrió y se volvió a cerrar, lo que se miró ya no es lo que hay.
+ * Sin fecha (una pantalla de antes) no se controla.
+ */
+export function assertReviewedClosure(closedAt: Date | null, reviewedClosedAt: string | null | undefined): void {
+  if (!reviewedClosedAt || closedAt?.getTime() === new Date(reviewedClosedAt).getTime()) return
+  throw new EndorsementError(
+    409,
+    'REVIEW_OUTDATED',
+    'El docente la volvió a cerrar mientras la mirabas. Actualizá la página y revisala de nuevo.',
+  )
 }
 
 /**

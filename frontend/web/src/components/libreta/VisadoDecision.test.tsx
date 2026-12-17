@@ -124,6 +124,41 @@ describe('<VisadoDecision />', () => {
     expect(options).toContain('Notas de las evaluaciones')
   })
 
+  it('con la libreta visada, adscripción no tiene nada que observar y dirección sí', () => {
+    const visada = row({
+      sections: [{ section: 'ALL', status: 'ENDORSED', occurredAt: '2026-06-10T12:00:00Z', observations: null }],
+      overallStatus: 'ENDORSED',
+      blockingSections: [],
+      canFinalize: true,
+    })
+    const { rerender } = render(<VisadoDecision row={visada} abilities={ADSCRIPCION} onChanged={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Hacer una observación' })).toBeNull()
+
+    rerender(<VisadoDecision row={visada} abilities={DIRECCION} onChanged={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Hacer una observación' })).toBeInTheDocument()
+  })
+
+  it('visada y vuelta a cerrar: lo dice y deja visarla de nuevo, sobre el cierre que se mira', async () => {
+    const onChanged = vi.fn()
+    render(
+      <VisadoDecision
+        row={{ ...READY, closedAt: '2026-06-12T15:00:00.000Z', lapsedEndorsementAt: '2026-06-10T12:00:00.000Z' }}
+        abilities={DIRECCION}
+        onChanged={onChanged}
+      />,
+    )
+    expect(screen.getByText(/El visado del 10\/06\/2026 ya no vale/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Visar 1.ª Entrega' }))
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(posted()).toEqual([
+      [
+        '/admin/gradebook/endorsements',
+        { gradeBookPeriodId: 'gbp-1', section: 'ALL', status: 'ENDORSED', closedAt: '2026-06-12T15:00:00.000Z' },
+      ],
+    ])
+  })
+
   it('lo observado se da por corregido desde su aviso', async () => {
     const onChanged = vi.fn()
     render(<VisadoDecision row={row({ reclosedAfterObservation: true })} abilities={ADSCRIPCION} onChanged={onChanged} />)

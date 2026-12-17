@@ -9,8 +9,7 @@ import {
 const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     gradeBook: { count: vi.fn(), updateMany: vi.fn() },
-    gradeBookPeriod: { count: vi.fn() },
-    endorsement: { count: vi.fn() },
+    gradeBookPeriod: { count: vi.fn(), findMany: vi.fn() },
     periodGrade: { count: vi.fn() },
   },
 }))
@@ -19,6 +18,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   prismaMock.gradeBook.count.mockResolvedValue(0)
   prismaMock.gradeBookPeriod.count.mockResolvedValue(0)
+  prismaMock.gradeBookPeriod.findMany.mockResolvedValue([])
   prismaMock.gradeBook.updateMany.mockResolvedValue({ count: 0 })
 })
 
@@ -90,26 +90,33 @@ describe('unarchiveSchoolYearGradeBooks', () => {
 })
 
 describe('historicalSummary', () => {
+  const visado = (iso: string) => ({ section: 'ALL', status: 'ENDORSED', occurredAt: new Date(iso) })
+  const cerrado = (iso: string, endorsements: object[]) => ({ status: 'CLOSED', closedAt: new Date(iso), endorsements })
+
   it('resume la actividad del ciclo', async () => {
     prismaMock.gradeBook.count.mockResolvedValue(12)
     prismaMock.gradeBookPeriod.count.mockResolvedValue(30)
-    prismaMock.endorsement.count.mockResolvedValue(25)
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([cerrado('2026-06-01T12:00:00Z', [visado('2026-06-03T12:00:00Z')])])
     prismaMock.periodGrade.count.mockResolvedValue(400)
 
     expect(await historicalSummary('sy-1', prismaMock as any)).toEqual({
       gradeBooks: 12,
       closedPeriods: 30,
-      endorsedPeriods: 25,
+      endorsedPeriods: 1,
       periodGrades: 400,
     })
   })
 
-  it('cuenta sólo los visados del período completo, no los de sección', async () => {
-    prismaMock.endorsement.count.mockResolvedValue(5)
-    await historicalSummary('sy-1', prismaMock as any)
-    expect(prismaMock.endorsement.count.mock.calls[0][0].where).toMatchObject({
-      section: 'ALL',
-      status: 'ENDORSED',
+  it('cuenta períodos visados, no visados: uno visado dos veces es uno, y uno vuelto a cerrar sin revisar no cuenta', async () => {
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
+      cerrado('2026-06-10T12:00:00Z', [visado('2026-06-03T12:00:00Z'), visado('2026-06-12T12:00:00Z')]),
+      cerrado('2026-06-10T12:00:00Z', [visado('2026-06-03T12:00:00Z')]),
+    ])
+    expect((await historicalSummary('sy-1', prismaMock as any)).endorsedPeriods).toBe(1)
+    // Sólo los que tienen un visado del período completo, no los de una sección.
+    expect(prismaMock.gradeBookPeriod.findMany.mock.calls[0][0].where).toMatchObject({
+      status: 'CLOSED',
+      endorsements: { some: { section: 'ALL', status: 'ENDORSED' } },
     })
   })
 })

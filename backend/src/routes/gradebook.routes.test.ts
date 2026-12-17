@@ -1919,8 +1919,10 @@ describe('exportaciones de la libreta', () => {
   it('genera el informe individual cuando hay cierre', async () => {
     prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
       {
+        status: 'CLOSED',
+        closedAt: new Date('2026-06-01T12:00:00Z'),
         period: { name: 'Mayo', sortOrder: 20 },
-        endorsements: [{ status: 'ENDORSED' }],
+        endorsements: [{ section: 'ALL', status: 'ENDORSED', occurredAt: new Date('2026-06-03T12:00:00Z') }],
         grades: [
           {
             studentId: STUDENT_A,

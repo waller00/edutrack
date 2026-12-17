@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { ArrowRight, Loader2 } from 'lucide-react'
-import { observedLabels, reviewState, visadoHref, type EndorsementRow } from '@/lib/gradebook/endorsements'
+import { formatEndorsementDate, observedLabels, reviewState, visadoHref, type EndorsementRow } from '@/lib/gradebook/endorsements'
 import { groupParams, type GroupFilter } from '@/lib/gradebook/group-filter'
 import ScrollRegion from '@/components/common/ScrollRegion'
 
@@ -41,6 +41,11 @@ function GridRow({ row, group }: { row: EndorsementRow; group: GroupFilter | nul
           {state.label}
         </span>
         {observed && <span className="mt-0.5 block text-xs text-gray-600">Observado: {observed}</span>}
+        {state.kind === 'TO_REVIEW' && row.lapsedEndorsementAt && (
+          <span className="mt-0.5 block text-xs text-gray-600">
+            El visado del {formatEndorsementDate(row.lapsedEndorsementAt)} ya no vale
+          </span>
+        )}
       </td>
       <td className="px-3 py-2 text-xs text-gray-600">
         {row.pendingAgeDays == null ? '—' : `${row.pendingAgeDays} día(s)`}

@@ -5,10 +5,10 @@ import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { api } from '@/lib/api/client'
 import GradeBookAccessLog from '@/components/admin/gradebook/GradeBookAccessLog'
 import {
-  canActOnSection,
   ENDORSEMENT_SECTION_LABELS,
   ENDORSEMENT_STATUS_LABELS,
   formatEndorsementDate,
+  observableSections,
   observedLabels,
   REVIEW_SECTIONS,
   reviewState,
@@ -56,6 +56,9 @@ function waitingText(row: DecisionRow): string | null {
   }
   if (state.kind === 'RECLOSED') return 'El docente la volvió a cerrar: mirá si corrigió lo observado y, si está bien, dalo por corregido.'
   if (state.kind === 'OBSERVED') return 'Para visarla, lo observado tiene que quedar corregido.'
+  if (state.kind === 'TO_REVIEW' && row.lapsedEndorsementAt) {
+    return `El visado del ${formatEndorsementDate(row.lapsedEndorsementAt)} ya no vale: después se volvió a cerrar o se observó. Hay que revisarla y visarla de nuevo.`
+  }
   return null
 }
 
@@ -240,7 +243,7 @@ export default function VisadoDecision({
   const [error, setError] = useState<string | null>(null)
 
   const closed = row.periodStatus === 'CLOSED'
-  const observable = REVIEW_SECTIONS.filter((s) => canActOnSection(sectionState(row, s).status, abilities))
+  const observable = observableSections(row, abilities)
   const live = REVIEW_SECTIONS.map((s) => sectionState(row, s)).filter((s) => s.status === 'OBSERVED')
   const waiting = waitingText(row)
   const canEndorse = closed && abilities.canEndorse && row.overallStatus !== 'ENDORSED'
@@ -269,6 +272,8 @@ export default function VisadoDecision({
         section,
         status,
         ...(observations ? { observations } : {}),
+        // El cierre que se miró: si el docente la volvió a cerrar mientras tanto, se pide revisarla de nuevo.
+        ...(row.closedAt ? { closedAt: row.closedAt } : {}),
       }),
     })
   }

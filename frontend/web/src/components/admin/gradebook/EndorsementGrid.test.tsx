@@ -61,6 +61,13 @@ describe('<EndorsementGrid />', () => {
     expect(within(rowOf('Materia visada')).getByText('Visada')).toBeInTheDocument()
   })
 
+  it('la que se visó y se volvió a cerrar dice de cuándo era el visado que ya no vale', () => {
+    renderGrid({ rows: [row('otra-vez', { lapsedEndorsementAt: '2026-06-10T12:00:00.000Z' })] as unknown as Props['rows'] })
+    expect(within(rowOf('Materia otra-vez')).getByText('Para revisar')).toBeInTheDocument()
+    expect(within(rowOf('Materia otra-vez')).getByText('El visado del 10/06/2026 ya no vale')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Revisar Materia otra-vez (1.ª Entrega)' })).toBeInTheDocument()
+  })
+
   it('desde la bandeja no se visa: cada libreta se abre para revisarla en su reunión', () => {
     renderGrid()
     expect(screen.queryByRole('button', { name: /Visar/ })).toBeNull()

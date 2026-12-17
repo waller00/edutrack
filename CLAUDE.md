@@ -679,6 +679,13 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > (`VisadoDecision`: visar, observar, dar por corregido, reabrir), con "Siguiente para revisar".
 > No hay visado desde la fila ni en lote (se sacó `POST /endorsements/bulk`): no volver a ofrecerlo.
 
+> **Un visado vale para el cierre que se miró** (`standingStates`, `services/gradebook/endorsement.ts`):
+> vuelta a cerrar u observada después, la libreta está otra vez para revisar (`lapsedEndorsementAt`
+> dice de cuándo era el visado). Para saber si está visada, `isEndorsed` o `overallStatus`, nunca la
+> última fila `ENDORSED`: con eso una libreta reabierta y cambiada seguía "Visada" y sin botón para
+> visarla. El visado del período cubre todas sus partes (`statusToChange`: Adscripción no observa una
+> visada), y cada decisión manda el `closedAt` que se miró (409 `REVIEW_OUTDATED` si ya es otro).
+
 > **«Seguimiento del grupo» es sólo de esa libreta** (`services/gradebook/group-indicators.ts`,
 > `GET /gradebook/:id/indicators`, sección `seguimiento`): faltas a las clases de esa materia (con
 > clases y marcas como base), R en alerta del último boletín con notas y quiénes bajaron respecto del

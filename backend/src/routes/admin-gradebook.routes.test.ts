@@ -739,6 +739,37 @@ describe('POST /endorsements — atribuciones', () => {
     expect(res.body.code).toBe('ENDORSED_BY_DIRECTION')
   })
 
+  it('adscripción no observa ninguna parte de una libreta visada', async () => {
+    // El visado del período no deja fila en cada parte: mirando sólo la parte, la dejaba pasar.
+    actingAs(['gradebook.review'])
+    prismaMock.gradeBookPeriod.findUnique.mockResolvedValue(
+      gbpRow([endorsement('ALL', 'ENDORSED', '2026-06-05T12:00:00Z')]),
+    )
+
+    const res = await request(app())
+      .post('/admin/gradebook/endorsements')
+      .set('Authorization', `Bearer ${tok('ADMIN', 'ads-1')}`)
+      .send({ gradeBookPeriodId: GBP_ID, section: 'JUDGEMENTS', status: 'OBSERVED', observations: 'Reviso.' })
+
+    expect(res.status).toBe(403)
+    expect(res.body.code).toBe('ENDORSED_BY_DIRECTION')
+    expect(prismaMock.endorsement.create).not.toHaveBeenCalled()
+  })
+
+  it('vuelta a cerrar después del visado, adscripción la puede observar de nuevo', async () => {
+    actingAs(['gradebook.review'])
+    prismaMock.gradeBookPeriod.findUnique.mockResolvedValue(
+      gbpRow([endorsement('ALL', 'ENDORSED', '2026-06-05T12:00:00Z')], { closedAt: new Date('2026-06-09T12:00:00Z') }),
+    )
+
+    const res = await request(app())
+      .post('/admin/gradebook/endorsements')
+      .set('Authorization', `Bearer ${tok('ADMIN', 'ads-1')}`)
+      .send({ gradeBookPeriodId: GBP_ID, section: 'JUDGEMENTS', status: 'OBSERVED', observations: 'Reviso.' })
+
+    expect(res.status).toBe(201)
+  })
+
   it('dirección sí puede reabrir su propio visado', async () => {
     actingAs(['gradebook.review', 'gradebook.endorse'])
     prismaMock.gradeBookPeriod.findUnique.mockResolvedValue(
@@ -751,6 +782,53 @@ describe('POST /endorsements — atribuciones', () => {
       .send({ gradeBookPeriodId: GBP_ID, section: 'GRADES', status: 'OBSERVED', observations: 'Reabro.' })
 
     expect(res.status).toBe(201)
+  })
+})
+
+describe('el visado vale para el cierre que se miró', () => {
+  const RECLOSED = { closedAt: new Date('2026-06-09T12:00:00Z') }
+
+  beforeEach(() => {
+    prismaMock.endorsement.create.mockResolvedValue({ id: 'e-1' })
+    prismaMock.gradeBookPeriod.findUnique.mockResolvedValue(gbpRow([endorsement('ALL', 'ENDORSED', '2026-06-05T12:00:00Z')], RECLOSED))
+  })
+
+  const visar = (over: object = {}) =>
+    request(app())
+      .post('/admin/gradebook/endorsements')
+      .set('Authorization', `Bearer ${tok('ADMIN', 'd-1')}`)
+      .send({ gradeBookPeriodId: GBP_ID, section: 'ALL', status: 'ENDORSED', ...over })
+
+  it('en la bandeja, una visada que se volvió a cerrar está otra vez pendiente', async () => {
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([gbpRow([endorsement('ALL', 'ENDORSED', '2026-06-05T12:00:00Z')], RECLOSED)])
+    const res = await request(app()).get('/admin/gradebook/endorsements?pending=true').set('Authorization', `Bearer ${tok()}`)
+
+    expect(res.body.data).toHaveLength(1)
+    expect(res.body.data[0]).toMatchObject({
+      overallStatus: 'PENDING',
+      lapsedEndorsementAt: '2026-06-05T12:00:00.000Z',
+      closedAt: '2026-06-09T12:00:00.000Z',
+    })
+  })
+
+  it('se visa de nuevo sobre el cierre de hoy', async () => {
+    const res = await visar({ closedAt: '2026-06-09T12:00:00.000Z' })
+    expect(res.status).toBe(201)
+    expect(prismaMock.endorsement.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('desde una pantalla con el cierre anterior no se visa, ni se observa, ni se da por corregida', async () => {
+    const before = { closedAt: '2026-06-01T12:00:00.000Z' }
+    for (const body of [before, { ...before, section: 'GRADES', status: 'OBSERVED', observations: 'x' }, { ...before, section: 'GRADES', status: 'CORRECTED' }]) {
+      const res = await visar(body)
+      expect(res.status).toBe(409)
+      expect(res.body.code).toBe('REVIEW_OUTDATED')
+    }
+    expect(prismaMock.endorsement.create).not.toHaveBeenCalled()
+  })
+
+  it('sin la fecha de cierre (una pantalla de antes) se sigue pudiendo visar', async () => {
+    expect((await visar()).status).toBe(201)
   })
 })
 

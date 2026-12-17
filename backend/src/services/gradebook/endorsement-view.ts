@@ -1,4 +1,4 @@
-import { blockingSections, canFinalize, currentStates, pendingAgeDays, statusOf, type Section, type Status } from './endorsement.js'
+import { blockingSections, canFinalize, lapsedEndorsementAt, pendingAgeDays, standingStates, statusOf, type Section, type Status } from './endorsement.js'
 
 /**
  * Cómo se muestra el visado de un período de libreta.
@@ -53,6 +53,9 @@ export function reclosedAfterObservation(params: {
  * Lo que dice el visado de un período: el estado de cada sección, el general, lo observado y si se
  * volvió a cerrar después de la observación. Es lo que necesitan el docente y su Inicio; la fila
  * entera de la grilla (`serializeEndorsementRow`) le suma la libreta.
+ *
+ * Los visados cuentan mientras valen (`standingStates`): si se volvió a cerrar, está otra vez para
+ * revisar y `lapsedEndorsementAt` dice de cuándo era el visado.
  */
 export function reviewSummary(row: {
   status: string
@@ -61,7 +64,8 @@ export function reviewSummary(row: {
 }) {
   // Las filas vienen de un include de Prisma: se fija el genérico a mano para no perder
   // `observations` y `actorRoleCode`.
-  const states = currentStates<EndorsementDetail>(row.endorsements as EndorsementDetail[])
+  const rows = row.endorsements as EndorsementDetail[]
+  const states = standingStates<EndorsementDetail>(rows, row)
   const sections = SECTIONS.map((section) => {
     const current = states.get(section)
     return {
@@ -77,6 +81,7 @@ export function reviewSummary(row: {
     states,
     sections,
     overallStatus: statusOf(states, 'ALL'),
+    lapsedEndorsementAt: lapsedEndorsementAt(rows, row),
     blockingSections: blocking,
     reclosedAfterObservation: reclosedAfterObservation({
       periodStatus: row.status,
@@ -86,9 +91,15 @@ export function reviewSummary(row: {
   }
 }
 
+/** Lo último que pasó con la reunión: un acto del visado o el cierre del docente, lo más nuevo. */
+function lastChangeOf(row: any): Date {
+  const acts = [row.endorsements.at(-1)?.occurredAt, row.closedAt].filter((date): date is Date => date instanceof Date)
+  return acts.length > 0 ? new Date(Math.max(...acts.map((date) => date.getTime()))) : row.updatedAt
+}
+
 export function serializeEndorsementRow(row: any, now: Date) {
-  const { states, sections, overallStatus, blockingSections: blocking, reclosedAfterObservation: reclosed } = reviewSummary(row)
-  const lastChange = row.endorsements.at(-1)?.occurredAt ?? row.closedAt ?? row.updatedAt
+  const { states, sections, overallStatus, lapsedEndorsementAt: lapsedAt, blockingSections: blocking, reclosedAfterObservation: reclosed } = reviewSummary(row)
+  const lastChange = lastChangeOf(row)
 
   return {
     gradeBookPeriodId: row.id,
@@ -103,6 +114,8 @@ export function serializeEndorsementRow(row: any, now: Date) {
     orientationName: row.gradeBook.courseOrientation?.orientation.name ?? null,
     sections,
     overallStatus,
+    /** De cuándo era el visado que dejó de valer (se volvió a cerrar o se observó después). */
+    lapsedEndorsementAt: lapsedAt,
     lastChangeAt: lastChange,
     /** Antigüedad del pendiente, para priorizar en la grilla (§5.9). */
     pendingAgeDays: overallStatus === 'ENDORSED' ? null : pendingAgeDays(lastChange, now),

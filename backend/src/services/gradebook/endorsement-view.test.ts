@@ -79,6 +79,17 @@ describe('serializeEndorsementRow', () => {
     expect(view.pendingAgeDays).toBeNull()
   })
 
+  it('visada y vuelta a cerrar, espera otra revisión y dice de cuándo era el visado', () => {
+    const visado = { section: 'ALL', status: 'ENDORSED', occurredAt: at('2026-06-03T12:00:00Z'), observations: null, actorRoleCode: 'DIRECCION' }
+    const view = serializeEndorsementRow(row([visado], { closedAt: at('2026-06-10T12:00:00Z') }), at('2026-06-14T12:00:00Z'))
+    expect(view.overallStatus).toBe('PENDING')
+    expect(view.lapsedEndorsementAt).toEqual(at('2026-06-03T12:00:00Z'))
+    expect(view.canFinalize).toBe(true)
+    // Espera desde que el docente la volvió a cerrar, no desde el visado viejo.
+    expect(view.pendingAgeDays).toBe(4)
+    expect(serializeEndorsementRow(row([visado]), at('2026-06-14T12:00:00Z')).lapsedEndorsementAt).toBeNull()
+  })
+
   it('detecta que se corrigió y volvió a cerrar', () => {
     const view = serializeEndorsementRow(
       row([observed('GRADES', '2026-06-02T12:00:00Z')], { closedAt: at('2026-06-08T12:00:00Z') }),

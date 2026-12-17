@@ -73,6 +73,7 @@ import {
   SUPERVISION_MESSAGE_ROLES,
   threadsStartedBy,
 } from '../services/gradebook/notifications.js'
+import { isEndorsed } from '../services/gradebook/endorsement.js'
 import { ENDORSEMENT_ROW_INCLUDE, serializeEndorsementRow } from '../services/gradebook/endorsement-view.js'
 import { conductOptions, conductScale, isConductValue } from '../services/gradebook/period-scale.js'
 import { writePeriodGrades } from '../services/gradebook/period-grade-history.js'
@@ -3748,14 +3749,15 @@ async function buildPdfStudents(row: any, levels: readonly any[], studentId?: st
     include: {
       period: { select: { name: true, sortOrder: true } },
       grades: studentId ? { where: { studentId } } : true,
-      endorsements: { orderBy: { occurredAt: 'desc' }, take: 1, where: { section: 'ALL' } },
+      endorsements: { orderBy: { occurredAt: 'asc' }, select: { section: true, status: true, occurredAt: true } },
     },
     orderBy: { period: { sortOrder: 'asc' } },
   })
 
   const byStudent = new Map<string, any>()
   for (const state of periods) {
-    const endorsed = state.endorsements[0]?.status === 'ENDORSED' ? 'Visado' : null
+    // El mismo criterio de la pantalla: un visado anterior al último cierre ya no vale.
+    const endorsed = isEndorsed(state.endorsements, state) ? 'Visado' : null
     for (const grade of state.grades) {
       const entry = byStudent.get(grade.studentId) ?? {
         lastName: grade.studentLastName,

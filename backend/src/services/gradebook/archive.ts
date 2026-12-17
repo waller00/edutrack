@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client'
 import { prisma as defaultPrisma } from '../../db/prisma.js'
+import { isEndorsed } from './endorsement.js'
 
 /**
  * Paso a histórico de las libretas al cerrar el ciclo (RF-110, RF-111).
@@ -72,14 +73,28 @@ export async function unarchiveSchoolYearGradeBooks(
   return { schoolYearId, restored: result.count }
 }
 
+/**
+ * Períodos visados del ciclo. Se cuentan los períodos y no los actos: uno que se volvió a cerrar y
+ * se visó de nuevo tiene dos visados, y uno vuelto a cerrar sin revisar no está visado.
+ */
+async function countEndorsedPeriods(schoolYearId: string, db: PrismaClient): Promise<number> {
+  const candidates = await db.gradeBookPeriod.findMany({
+    where: {
+      gradeBook: { schoolYearId },
+      status: 'CLOSED',
+      endorsements: { some: { section: 'ALL', status: 'ENDORSED' } },
+    },
+    select: { status: true, closedAt: true, endorsements: { select: { section: true, status: true, occurredAt: true } } },
+  })
+  return candidates.filter((period) => isEndorsed(period.endorsements, period)).length
+}
+
 /** Total, no sólo el conteo: la ficha histórica necesita saber si el ciclo tuvo actividad. */
 export async function historicalSummary(schoolYearId: string, db: PrismaClient = defaultPrisma) {
   const [gradeBooks, closedPeriods, endorsed, grades] = await Promise.all([
     db.gradeBook.count({ where: { schoolYearId } }),
     db.gradeBookPeriod.count({ where: { gradeBook: { schoolYearId }, status: 'CLOSED' } }),
-    db.endorsement.count({
-      where: { gradeBookPeriod: { gradeBook: { schoolYearId } }, section: 'ALL', status: 'ENDORSED' },
-    }),
+    countEndorsedPeriods(schoolYearId, db),
     db.periodGrade.count({ where: { gradeBookPeriod: { gradeBook: { schoolYearId } } } }),
   ])
   return { gradeBooks, closedPeriods, endorsedPeriods: endorsed, periodGrades: grades }

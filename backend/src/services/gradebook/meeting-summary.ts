@@ -120,7 +120,15 @@ export function summarizeMeeting(input: {
     closedLate: state?.closedLate ?? false,
     reopenReason: status === 'REOPENED' ? (state?.reopenReason ?? null) : null,
     missing,
-    review: review ? { sections: review.sections, overallStatus: review.overallStatus, blockingSections: review.blockingSections, reclosedAfterObservation: review.reclosedAfterObservation } : null,
+    review: review
+      ? {
+          sections: review.sections,
+          overallStatus: review.overallStatus,
+          lapsedEndorsementAt: review.lapsedEndorsementAt,
+          blockingSections: review.blockingSections,
+          reclosedAfterObservation: review.reclosedAfterObservation,
+        }
+      : null,
   }
 }
 

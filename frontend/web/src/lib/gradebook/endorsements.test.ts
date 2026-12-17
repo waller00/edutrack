@@ -4,7 +4,9 @@ import {
   endorsementAbilities,
   formatEndorsementDate,
   nextForReview,
+  observableSections,
   observedLabels,
+  REVIEW_SECTIONS,
   readyToEndorse,
   reviewState,
   sectionState,
@@ -60,6 +62,22 @@ describe('atribuciones de visado', () => {
     expect(canActOnSection('ENDORSED', ads)).toBe(false)
     expect(canActOnSection('ENDORSED', dir)).toBe(true)
     expect(canActOnSection('OBSERVED', ads)).toBe(true)
+  })
+})
+
+describe('qué partes se pueden observar', () => {
+  const ads = endorsementAbilities(grant('gradebook.review'))
+  const dir = endorsementAbilities(grant('gradebook.review', 'gradebook.endorse'))
+
+  it('con la reunión visada, sólo Dirección; sin visar, las dos', () => {
+    expect(observableSections(row({ overallStatus: 'ENDORSED' }), ads)).toEqual([])
+    expect(observableSections(row({ overallStatus: 'ENDORSED' }), dir)).toEqual(REVIEW_SECTIONS)
+    expect(observableSections(row(), ads)).toEqual(REVIEW_SECTIONS)
+  })
+
+  it('una parte visada por separado no la observa adscripción', () => {
+    const conJuicios = row({ sections: [{ section: 'JUDGEMENTS', status: 'ENDORSED', occurredAt: '2026-06-03T12:00:00Z', observations: null }] })
+    expect(observableSections(conJuicios, ads)).not.toContain('JUDGEMENTS')
   })
 })
 

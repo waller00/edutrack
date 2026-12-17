@@ -30,12 +30,13 @@ import { canCorrectGrades } from './admin-gradebook-corrections.js'
 import {
   assertCanTransition,
   assertPeriodClosed,
+  assertReviewedClosure,
   blockingSections,
   canFinalize,
-  currentStates,
   EndorsementError,
   MANDATORY_SECTIONS,
-  statusOf,
+  standingStates,
+  statusToChange,
   type ActorScopes,
   type Section,
 } from '../services/gradebook/endorsement.js'
@@ -512,6 +513,8 @@ const endorsementSchema = z.object({
   section: z.enum(['GRADES', 'CLOSURE', 'JUDGEMENTS', 'PLANNING', 'GROUP_REPORT', 'ALL']),
   status: z.enum(['OBSERVED', 'CORRECTED', 'ENDORSED']),
   observations: z.string().trim().max(2000).nullish(),
+  /** El cierre que tenía adelante quien decide: si ya es otro, se le pide que lo revise de nuevo. */
+  closedAt: z.string().datetime({ offset: true }).nullish(),
 })
 
 type Actor = { userId: string; scopes: ActorScopes }
@@ -1004,6 +1007,7 @@ async function registerEndorsement(params: {
   section: Section
   status: 'OBSERVED' | 'CORRECTED' | 'ENDORSED'
   observations?: string | null
+  reviewedClosedAt?: string | null
 }) {
   const { req, row, actor, section, status } = params
 
@@ -1014,9 +1018,10 @@ async function registerEndorsement(params: {
   }
 
   assertPeriodClosed(row.status as never)
+  assertReviewedClosure(row.closedAt, params.reviewedClosedAt)
 
-  const states = currentStates(row.endorsements)
-  assertCanTransition({ currentStatus: statusOf(states, section), nextStatus: status, scopes: actor.scopes })
+  const states = standingStates(row.endorsements, row)
+  assertCanTransition({ currentStatus: statusToChange(states, section), nextStatus: status, scopes: actor.scopes })
 
   // RF-082: el visado del período exige que ninguna sección obligatoria quede observada.
   if (section === 'ALL' && status === 'ENDORSED' && !canFinalize(states)) {
@@ -1083,6 +1088,7 @@ r.post('/endorsements', async (req: any, res) => {
       section: d.section,
       status: d.status,
       observations: d.observations,
+      reviewedClosedAt: d.closedAt,
     })
     return res.status(201).json({ data: created })
   } catch (error) {

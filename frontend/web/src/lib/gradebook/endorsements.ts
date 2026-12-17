@@ -59,8 +59,13 @@ export type EndorsementRow = {
   courseName: string
   orientationName: string | null
   closedLate: boolean
+  /** Cuándo la cerró el docente: viaja con cada decisión, para no visar un cierre que ya es otro. */
+  closedAt?: string | null
   sections: EndorsementSectionState[]
+  /** El visado cuenta mientras vale: si se volvió a cerrar o se observó después, está pendiente. */
   overallStatus: EndorsementStatus
+  /** De cuándo era el visado que dejó de valer, si lo hubo. */
+  lapsedEndorsementAt?: string | null
   pendingAgeDays: number | null
   blockingSections: EndorsementSection[]
   canFinalize: boolean
@@ -96,6 +101,20 @@ export function endorsementAbilities(me: WithPermissions): EndorsementAbilities 
 /** Una sección ya visada sólo la toca quien visa: ni Inspección ni Adscripción la revierten. */
 export function canActOnSection(status: EndorsementStatus, abilities: EndorsementAbilities): boolean {
   return status !== 'ENDORSED' || abilities.canEndorse
+}
+
+/**
+ * Las partes que puede observar quien mira. Con la reunión visada, sólo Dirección: el visado del
+ * período las cubre a todas, aunque no deje una marca en cada una.
+ */
+export function observableSections(
+  row: Pick<EndorsementRow, 'sections' | 'overallStatus'>,
+  abilities: EndorsementAbilities,
+): EndorsementSection[] {
+  const endorsed = row.overallStatus === 'ENDORSED'
+  return REVIEW_SECTIONS.filter((section) =>
+    canActOnSection(endorsed ? 'ENDORSED' : sectionState(row, section).status, abilities),
+  )
 }
 
 /** Lo que Dirección puede visar ya: cerrado, sin visar y sin observaciones vivas. */

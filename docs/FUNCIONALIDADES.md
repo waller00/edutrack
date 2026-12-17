@@ -913,6 +913,11 @@ bandeja; se revisa y se visa en *Revisión y visado* de cada libreta (`/libreta/
 - **Append-only.** El estado vigente de cada sección es su última fila; nada se actualiza ni se
   borra. Una observación posterior a un visado no lo elimina, lo **sucede**, y el visado anterior
   sigue consultable con su autor y su fecha. Eso es RF-083 por construcción, no por convención.
+- **Un visado vale para el cierre que se miró** (`standingStates`). Si después la libreta se reabre
+  y se vuelve a cerrar, o Dirección le observa algo, el visado queda en el historial pero deja de
+  valer: vuelve a "Para revisar", la pantalla dice de cuándo era y Dirección la visa de nuevo. Cada
+  decisión lleva la fecha del cierre que se miró: si el docente la volvió a cerrar mientras tanto se
+  contesta 409 (`REVIEW_OUTDATED`) y se pide revisarla otra vez.
 - **Secciones independientes (RF-081):** las partes que se observan por separado (ver *Secciones
   del visado*), más `ALL` para el visado del período.
 - **Sólo se visa lo cerrado.** Un período abierto no llega a la grilla: no hay nada firme que visar
@@ -922,8 +927,8 @@ bandeja; se revisa y se visa en *Revisión y visado* de cada libreta (`/libreta/
   hasta que se marque corregida.
 - **Quién hace qué:** observar es de adscripción y dirección (`gradebook.review`); **visar es sólo
   de Dirección** (`gradebook.endorse`).
-- **Protección del visado de Dirección.** Sobre una sección ya visada **sólo puede escribir quien
-  tiene `gradebook.endorse`**. Sin esa regla, como el estado vigente es la última fila, una
+- **Protección del visado de Dirección.** Sobre una sección ya visada, y sobre cualquier parte de una
+  reunión visada, **sólo puede escribir quien tiene `gradebook.endorse`**. Sin esa regla, como el estado vigente es la última fila, una
   observación de Inspección —o de Adscripción— revertiría de hecho el visado sin tener la
   atribución para hacerlo. Es lo que cumple la nota funcional del pliego.
 - **Circuito de corrección:** "Hacer una observación" (eligiendo sobre qué parte y qué corregir) →
