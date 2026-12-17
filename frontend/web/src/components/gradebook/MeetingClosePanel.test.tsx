@@ -234,6 +234,32 @@ describe('<MeetingClosePanel />', () => {
   })
 })
 
+describe('con cambios sin guardar', () => {
+  it('no cierra: lo dice, y cuando se guarda deja seguir', async () => {
+    respond()
+    const { rerender } = render(<MeetingClosePanel gradeBookId="gb-1" canClose unsaved />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cerrar 2.ª Entrega' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Hay cambios sin guardar')
+    expect(screen.queryByRole('button', { name: /^Sí, cerrar/ })).not.toBeInTheDocument()
+
+    rerender(<MeetingClosePanel gradeBookId="gb-1" canClose unsaved={false} />)
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar 2.ª Entrega' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sí, cerrar 2.ª Entrega' }))
+    expect(await screen.findByText(/Se cerró 2.ª Entrega/)).toBeInTheDocument()
+  })
+
+  it('si se escribió algo con la confirmación abierta, tampoco cierra', async () => {
+    respond()
+    const { rerender } = render(<MeetingClosePanel gradeBookId="gb-1" canClose />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cerrar 2.ª Entrega' }))
+    rerender(<MeetingClosePanel gradeBookId="gb-1" canClose unsaved />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sí, cerrar 2.ª Entrega' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Hay cambios sin guardar')
+    expect(mockedApi.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+  })
+})
+
 describe('lo nuevo del panel', () => {
   it('muestra la etapa de todas las reuniones, no sólo la elegida', async () => {
     respond({

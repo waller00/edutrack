@@ -194,6 +194,8 @@ function Observations({ review }: { review: MeetingRow['review'] }) {
   )
 }
 
+const UNSAVED_MESSAGE = 'Hay cambios sin guardar. Guardalos (o cancelalos) antes de seguir: al cerrar ya no se editan.'
+
 type CloseResult = { closedLate?: boolean; coveredPeriodCodes?: string[] }
 
 function withTramos(res: CloseResult | undefined): string {
@@ -211,6 +213,7 @@ function MeetingDetail({
   stage,
   canClose,
   canReopen,
+  unsaved,
   onDone,
   onPickStudent,
   onOpenGroup,
@@ -221,6 +224,8 @@ function MeetingDetail({
   stage: MeetingStage
   canClose: boolean
   canReopen: boolean
+  /** Hay algo escrito sin guardar: cerrar lo perdería sin avisar (en una APE nada es obligatorio). */
+  unsaved: boolean
   /** Se cerró o se reabrió: el panel y quien lo usa recargan. */
   onDone: () => void
   onPickStudent?: (studentId: string) => void
@@ -233,7 +238,18 @@ function MeetingDetail({
   const [message, setMessage] = useState<Message>(null)
   const closed = meeting.status === 'CLOSED'
 
+  // Guardado (o cancelado) lo que faltaba, el aviso ya no corresponde.
+  useEffect(() => {
+    if (!unsaved) setMessage((current) => (current?.text === UNSAVED_MESSAGE ? null : current))
+  }, [unsaved])
+
+  function blockedByUnsaved(): boolean {
+    if (unsaved) setMessage({ kind: 'error', text: UNSAVED_MESSAGE })
+    return unsaved
+  }
+
   async function run(request: () => Promise<CloseResult>, done: (res: CloseResult) => string, failed: (err: unknown) => string) {
+    if (blockedByUnsaved()) return
     setBusy(true)
     setMessage(null)
     try {
@@ -287,7 +303,11 @@ function MeetingDetail({
           canClose={canClose}
           confirming={confirming}
           busy={busy}
-          onAskClose={() => setConfirming(true)}
+          onAskClose={() => {
+            if (blockedByUnsaved()) return
+            setMessage(null)
+            setConfirming(true)
+          }}
           onCancelClose={() => setConfirming(false)}
           onClose={close}
           onPickStudent={onPickStudent}
@@ -335,6 +355,7 @@ export default function MeetingClosePanel({
   canClose,
   refreshKey = 0,
   initialPeriodId = null,
+  unsaved = false,
   onChanged,
   onPickStudent,
   onOpenGroup,
@@ -345,6 +366,8 @@ export default function MeetingClosePanel({
   refreshKey?: number
   /** La reunión que se abre desplegada: la de un aviso (`?periodId=`). */
   initialPeriodId?: string | null
+  /** La tabla o la carta tienen cambios sin guardar: no se cierra ni se reabre hasta guardarlos. */
+  unsaved?: boolean
   /** Se cerró o se reabrió una reunión: quien la usa recarga lo que depende del estado. */
   onChanged?: () => void
   onPickStudent?: (studentId: string) => void
@@ -420,6 +443,7 @@ export default function MeetingClosePanel({
                   stage={stage}
                   canClose={canClose}
                   canReopen={canReopen}
+                  unsaved={unsaved}
                   onDone={onDone}
                   onPickStudent={onPickStudent}
                   onOpenGroup={onOpenGroup}

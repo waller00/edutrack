@@ -630,6 +630,13 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > corrigió (`correctorOffice`). El estado del período no cambia; un ciclo cerrado (`ARCHIVED`) sigue
 > de sólo lectura.
 
+> **En una APE la planilla de cierre abre con los que van** (`services/gradebook/ape.ts`): R en alerta
+> en la última reunión de boletín o derivado por el liceo en esa materia (`StudentPendingSubject`); en
+> febrero, los que no la salvaron en diciembre. Es sólo una vista («Todos» trae al resto): no limita a
+> quién se califica ni pide nada para cerrar, porque la derivación la decide el liceo. Como en una APE
+> nada es obligatorio, cerrar con algo sin guardar lo perdía en silencio: `MeetingClosePanel` no
+> cierra ni reabre con `unsaved`.
+
 > **Se visa dentro de la libreta, después de mirarla.** El paso Visado de Control es una bandeja
 > (estado en palabras, `reviewState`) con "Revisar", que abre `/libreta/:id/visado?reunion=`:
 > arriba lo que cerró el docente (`CierreGrupoTable` con `readOnly`) y abajo la decisión

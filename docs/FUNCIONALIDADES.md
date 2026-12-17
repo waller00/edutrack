@@ -606,6 +606,13 @@ todavía no se habilita, está cerrado o reabierto, y si al alumno le falta comp
 - **Períodos con reunión** (`AcademicPeriod.isMeeting`): las entregas, Diciembre y APE Febrero. Son
   los que listan la reunión, el boletín, el visado y el control. Si exigen rendimiento, cerrar exige
   R de cada alumno y, si además son reunión, también C (`MISSING_GRADES`, `MISSING_CONDUCT`).
+- **En una APE la planilla abre con los que van** (`services/gradebook/ape.ts`, campo `ape` de
+  `GET /gradebook/:id/periods/:periodId`): quienes tienen R en alerta en la última reunión de boletín
+  y quienes el liceo derivó en esa materia; en la de febrero, los que no la salvaron en diciembre.
+  «Todos» muestra al resto del grupo. Es sólo una vista: se califica a cualquiera y para cerrar una
+  APE no se exige nada. El visado de Dirección abre igual.
+- **No se cierra con cambios sin guardar** (notas, juicio o informe del grupo): el panel lo avisa. Al
+  cerrar o reabrir, la planilla se vuelve a leer en el mismo período.
 - **Informe general del grupo** (`GradeBookPeriod.groupReport`): el docente lo escribe por período
   en la sección Cierre (vista del grupo, `PUT /gradebook/:id/periods/:periodId/group-report`). En las
   reuniones de boletín es obligatorio para cerrar (`MISSING_GROUP_REPORT`) y el control de libretas

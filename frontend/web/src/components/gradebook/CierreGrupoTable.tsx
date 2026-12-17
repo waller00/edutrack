@@ -9,6 +9,7 @@ import { judgementLabelOf, periodKind, type LibretaPeriod } from '@/lib/gradeboo
 import { todayYmdUruguay } from '@/lib/libreta/absence-day'
 import { confirmDiscard, useUnsavedChangesWarning } from '@/lib/hooks/useUnsavedChangesWarning'
 import GradeSelect from './GradeSelect'
+import ApeGroupBar, { apeReason, type ApeGroup } from './ApeGroupBar'
 import ConductSelect, { conductText, type ConductOption } from './ConductSelect'
 import ScrollRegion from '@/components/common/ScrollRegion'
 
@@ -36,6 +37,8 @@ type Sheet = {
   students: SheetRow[]
   /** Informe general del grupo del período; `required` en las reuniones de boletín. */
   groupReport?: { body: string | null; updatedAt: string | null; required: boolean }
+  /** En una APE, quiénes van: la planilla abre con ellos. `null` en los demás períodos. */
+  ape?: ApeGroup | null
 }
 
 /** R (rendimiento), el texto y C (conducta), en centésimos como texto (`''` sin dato). */
@@ -82,6 +85,18 @@ export function rowPatch(row: SheetRow, draft: RowDraft): Patch | null {
   return Object.keys(patch).length > 0 ? patch : null
 }
 
+/** Las filas a la vista, con su número de lista: en una APE, sólo los que van salvo que se pida todo el grupo. */
+function visibleRows(sheet: Sheet, wholeGroup: boolean): { row: SheetRow; index: number }[] {
+  const rows = sheet.students.map((row, index) => ({ row, index }))
+  const going = new Set(sheet.ape?.students.map((s) => s.studentId))
+  return wholeGroup || going.size === 0 ? rows : rows.filter(({ row }) => going.has(row.studentId))
+}
+
+/** De los que van a la APE, cuántos ya tienen R en este período. */
+function gradedInApe(sheet: Sheet): number {
+  return visibleRows(sheet, false).filter(({ row }) => row.meetingValueHundredths != null).length
+}
+
 function GrupoRow({
   index,
   row,
@@ -104,11 +119,13 @@ function GrupoRow({
   const name = studentFullName(row)
   const hasGrades = periodKind(sheet.period) !== 'DIAGNOSTICO'
   const label = judgementLabelOf(sheet.period)
+  const reason = sheet.ape ? apeReason(sheet.ape, row.studentId) : null
   return (
     <tr className="align-top">
       <td className="px-2 py-1.5 text-xs text-slate-400">{index + 1}</td>
       <th scope="row" className="px-2 py-1.5 text-left font-medium text-slate-800">
         {name}
+        {reason && <span className="block text-xs font-normal text-amber-900">{reason}</span>}
       </th>
       <td className="px-2 py-1.5 text-center tabular-nums text-slate-500" title="Notas cargadas en el período">
         {row.assessmentCount}
@@ -169,12 +186,14 @@ export function GroupReportCard({
   periodId,
   report,
   editable,
+  onDirtyChange,
   onSaved,
 }: {
   gradeBookId: string
   periodId: string
   report: NonNullable<Sheet['groupReport']>
   editable: boolean
+  onDirtyChange?: (dirty: boolean) => void
   onSaved: (body: string | null) => void
 }) {
   const [draft, setDraft] = useState(report.body ?? '')
@@ -187,6 +206,11 @@ export function GroupReportCard({
 
   const dirty = draft.trim() !== (report.body ?? '').trim()
   const filled = (report.body ?? '').trim() !== ''
+  const pending = editable && dirty
+  useEffect(() => {
+    onDirtyChange?.(pending)
+    return () => onDirtyChange?.(false)
+  }, [pending, onDirtyChange])
 
   async function save() {
     setSaving(true)
@@ -261,6 +285,7 @@ export default function CierreGrupoTable({
   gradeBookId,
   periodId: fixedPeriodId,
   initialPeriodId,
+  reloadKey = 0,
   readOnly = false,
   onDirtyChange,
   onSaved,
@@ -270,6 +295,8 @@ export default function CierreGrupoTable({
   periodId?: string
   /** El período con el que abre (el panel de cierre salta a una reunión); después se elige igual. */
   initialPeriodId?: string
+  /** Cambia cuando se cerró o se reabrió una reunión: la planilla se vuelve a leer en el mismo período. */
+  reloadKey?: number
   readOnly?: boolean
   /** El padre lo necesita para no cambiar de vista con cambios sin guardar. */
   onDirtyChange?: (dirty: boolean) => void
@@ -284,6 +311,10 @@ export default function CierreGrupoTable({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  // Sólo en una APE: abre con los que van y este botón trae a todos. Lo escrito no se pierde al cambiar.
+  const [wholeGroup, setWholeGroup] = useState(false)
+  // El informe del grupo se guarda aparte, pero lo escrito también cuenta como cambio sin guardar.
+  const [reportDirty, setReportDirty] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -322,7 +353,7 @@ export default function CierreGrupoTable({
 
   useEffect(() => {
     void loadSheet()
-  }, [loadSheet])
+  }, [loadSheet, reloadKey])
 
   const entries = useMemo(() => {
     if (!sheet) return []
@@ -333,10 +364,12 @@ export default function CierreGrupoTable({
   }, [sheet, drafts])
   const dirty = entries.length > 0
 
-  useUnsavedChangesWarning(dirty)
+  const unsaved = dirty || reportDirty
+
+  useUnsavedChangesWarning(unsaved)
   useEffect(() => {
-    onDirtyChange?.(dirty)
-  }, [dirty, onDirtyChange])
+    onDirtyChange?.(unsaved)
+  }, [unsaved, onDirtyChange])
 
   async function save() {
     if (!dirty) return
@@ -369,8 +402,9 @@ export default function CierreGrupoTable({
             id="cierre-grupo-periodo"
             value={periodId}
             onChange={(e) => {
-              if (!confirmDiscard(dirty, DISCARD_MESSAGE)) return
+              if (!confirmDiscard(unsaved, DISCARD_MESSAGE)) return
               setMessage(null)
+              setWholeGroup(false)
               setPeriodId(e.target.value)
             }}
             className="min-w-[12rem] rounded border border-slate-300 bg-white px-2 py-1.5"
@@ -397,6 +431,16 @@ export default function CierreGrupoTable({
         </p>
       )}
 
+      {sheet?.ape && (
+        <ApeGroupBar
+          ape={sheet.ape}
+          total={sheet.students.length}
+          graded={gradedInApe(sheet)}
+          wholeGroup={wholeGroup}
+          onChange={setWholeGroup}
+        />
+      )}
+
       {loading && !sheet ? (
         <p className="flex items-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
@@ -421,7 +465,7 @@ export default function CierreGrupoTable({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sheet.students.map((row, index) => (
+                {visibleRows(sheet, wholeGroup).map(({ row, index }) => (
                   <GrupoRow
                     key={row.studentId}
                     index={index}
@@ -448,6 +492,7 @@ export default function CierreGrupoTable({
           periodId={periodId}
           report={sheet.groupReport}
           editable={canEdit}
+          onDirtyChange={setReportDirty}
           onSaved={(body) => {
             setSheet((prev) => (prev?.groupReport ? { ...prev, groupReport: { ...prev.groupReport, body } } : prev))
             onSaved?.()

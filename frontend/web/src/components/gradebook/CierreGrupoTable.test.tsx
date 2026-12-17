@@ -149,6 +149,138 @@ describe('<CierreGrupoTable /> desde el panel de cierre', () => {
   })
 })
 
+describe('<CierreGrupoTable /> y el cierre', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('al cerrarse la reunión vuelve a leer el mismo período y queda de sólo lectura', async () => {
+    respond()
+    const { rerender } = render(<CierreGrupoTable gradeBookId="gb-1" initialPeriodId="p-e2" reloadKey={0} />)
+    expect(await screen.findByLabelText('R (rendimiento) de Cabrera, Luis')).toBeInTheDocument()
+
+    respond(false)
+    rerender(<CierreGrupoTable gradeBookId="gb-1" initialPeriodId="p-e2" reloadKey={1} />)
+    await waitFor(() => expect(screen.queryByLabelText('R (rendimiento) de Cabrera, Luis')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Período')).toHaveValue('p-e2')
+    expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
+  })
+
+  it('avisa de lo que está sin guardar, también del informe del grupo', async () => {
+    respond()
+    const onDirtyChange = vi.fn()
+    const user = userEvent.setup()
+    render(<CierreGrupoTable gradeBookId="gb-1" onDirtyChange={onDirtyChange} />)
+    await user.type(await screen.findByLabelText('Texto del informe del grupo'), 'Buen año.')
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true))
+    await user.click(screen.getByRole('button', { name: 'Guardar informe' }))
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false))
+  })
+})
+
+describe('<CierreGrupoTable /> en una APE', () => {
+  const APE_PERIOD = {
+    ...ENTREGA,
+    id: 'p-ape',
+    code: 'APE_DICIEMBRE',
+    name: 'Diciembre · APE',
+    kind: 'TRAMO' as const,
+    requiresGeneralGrade: false,
+    requiresConceptualJudgement: false,
+    judgementLabel: null,
+  }
+  const GROUP = [
+    { ...ROWS[0], meetingValueHundredths: null, conceptualJudgement: null },
+    { ...ROWS[1] },
+    { ...ROWS[1], studentId: 's3', lastName: 'Duarte', firstName: 'Eva', meetingValueHundredths: 600 },
+  ]
+  const reference = { periodId: 'p-e4', name: '4.ª Entrega' }
+
+  function respondApe(ape: unknown, canEdit = true) {
+    apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return { ok: true }
+      if (String(path).endsWith('/options')) {
+        return { periods: [APE_PERIOD], periodScale: { minValueHundredths: 100, maxValueHundredths: 1000 }, conduct: [] }
+      }
+      return { period: APE_PERIOD, state: { status: 'OPEN' }, canEdit, students: GROUP, groupReport: { body: null, updatedAt: null, required: false }, ape }
+    })
+  }
+  const two = {
+    reference,
+    students: [
+      { studentId: 's2', valueHundredths: 300 },
+      { studentId: 's3', valueHundredths: null },
+    ],
+    withoutGrade: 0,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('abre sólo con los que van, dice por qué y conserva el número de lista', async () => {
+    respondApe(two)
+    render(<CierreGrupoTable gradeBookId="gb-1" />)
+
+    const row = (await screen.findByRole('rowheader', { name: /Cabrera, Luis/ })).closest('tr') as HTMLTableRowElement
+    expect(row).toHaveTextContent('Va a APE: venía con R 3')
+    expect(row.cells[0]).toHaveTextContent('2')
+    expect(screen.getByRole('rowheader', { name: /Duarte, Eva/ })).toHaveTextContent('Va a APE: lo derivó el liceo')
+    expect(screen.queryByText('Benítez, Ana')).not.toBeInTheDocument()
+    expect(screen.getByText(/2 de 3 van a APE en esta materia/)).toBeInTheDocument()
+    expect(screen.getByText(/Por la R de 4.ª Entrega .* Con R en este período: 1 de 2/)).toBeInTheDocument()
+  })
+
+  it('«Todos» trae a los demás, y lo escrito no se pierde al volver', async () => {
+    respondApe(two)
+    const user = userEvent.setup()
+    render(<CierreGrupoTable gradeBookId="gb-1" />)
+
+    await user.selectOptions(await screen.findByLabelText('R (rendimiento) de Cabrera, Luis'), '6')
+    await user.click(screen.getByRole('button', { name: 'Todos (3)' }))
+    expect(screen.getByRole('button', { name: 'Todos (3)' })).toHaveAttribute('aria-pressed', 'true')
+    await user.selectOptions(screen.getByLabelText('R (rendimiento) de Benítez, Ana'), '7')
+    await user.click(screen.getByRole('button', { name: 'Sólo APE (2)' }))
+    expect(screen.getByLabelText('R (rendimiento) de Cabrera, Luis')).toHaveValue('6')
+    expect(screen.getByText('2 alumnos con cambios')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => {
+      const put = apiMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')
+      expect(put?.[0]).toBe('/gradebook/gb-1/periods/p-ape/grades')
+      expect(JSON.parse(String((put?.[1] as RequestInit).body)).entries).toEqual([
+        { studentId: 's1', meetingValueHundredths: 700 },
+        { studentId: 's2', meetingValueHundredths: 600 },
+      ])
+    })
+  })
+
+  it('si no va nadie lo dice y muestra a todo el grupo', async () => {
+    respondApe({ reference, students: [], withoutGrade: 1 })
+    render(<CierreGrupoTable gradeBookId="gb-1" />)
+    expect(await screen.findByText(/Nadie va a APE en esta materia/)).toBeInTheDocument()
+    expect(screen.getByText('1 alumno no tiene R en esa reunión.')).toBeInTheDocument()
+    expect(screen.getByRole('rowheader', { name: 'Benítez, Ana' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Sólo APE/ })).not.toBeInTheDocument()
+  })
+
+  it('en la revisión de Dirección también abre con los que van, sin editar', async () => {
+    respondApe(two)
+    render(<CierreGrupoTable gradeBookId="gb-1" periodId="p-ape" readOnly />)
+    expect(await screen.findByRole('rowheader', { name: /Cabrera, Luis/ })).toBeInTheDocument()
+    expect(screen.queryByText('Benítez, Ana')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('R (rendimiento) de Cabrera, Luis')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Todos (3)' })).toBeInTheDocument()
+  })
+
+  it('sin dato de APE (período común, o la API todavía sin actualizar) muestra a todos', async () => {
+    respondApe(undefined)
+    render(<CierreGrupoTable gradeBookId="gb-1" />)
+    expect(await screen.findByRole('rowheader', { name: 'Benítez, Ana' })).toBeInTheDocument()
+    expect(screen.queryByText(/van a APE/)).not.toBeInTheDocument()
+  })
+})
+
 describe('currentPeriodId', () => {
   const periods = [
     { id: 'a', code: 'A', name: 'A', startsOn: '2026-03-01', endsOn: '2026-05-31' },

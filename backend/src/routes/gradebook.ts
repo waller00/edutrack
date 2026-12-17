@@ -94,6 +94,7 @@ import {
 import { meetingReadiness } from '../services/gradebook/meeting-readiness.js'
 import { loadMeetingSummaries } from '../services/gradebook/meeting-summary.js'
 import { loadGroupIndicators, type GroupIndicators } from '../services/gradebook/group-indicators.js'
+import { loadApeGroup } from '../services/gradebook/ape.js'
 import { scopeKeyOf } from '../services/gradebook/rosters.js'
 import { todayUruguayYmd } from '../services/events/event-versioning.js'
 
@@ -2310,6 +2311,13 @@ r.get('/:id/periods/:periodId', requirePermission('gradebook.read'), async (req:
 
     const rows = buildClosureRows(ctx)
     const rules = closureRulesOf(ctx.period)
+    // En una APE la planilla abre con los que van; sólo es para mostrar, no limita qué se carga.
+    const ape = await loadApeGroup({
+      book: { id: ctx.row.id, schoolYearId: ctx.row.schoolYearId, subjectId: ctx.row.subjectId },
+      period: ctx.period,
+      levels: (ctx.scale?.levels ?? []) as never,
+      roster: ctx.students,
+    })
 
     return res.json({
       period: {
@@ -2342,6 +2350,7 @@ r.get('/:id/periods/:periodId', requirePermission('gradebook.read'), async (req:
         todayYmd: todayUruguayYmd(),
       }),
       blockers: readinessOf(ctx, rows),
+      ape,
       students: rows,
     })
   } catch (error) {

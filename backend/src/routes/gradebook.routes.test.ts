@@ -32,6 +32,7 @@ const { prismaMock, rosterMock, accessMock, scopeMock, saveGradesMock, previewMo
     auditLog: { create: vi.fn() },
     teacherMeetingRecord: { findMany: vi.fn() },
     studentEnrollment: { findFirst: vi.fn() },
+    studentPendingSubject: { findMany: vi.fn() },
     $executeRaw: vi.fn().mockResolvedValue(1),
   },
   saveGradesMock: vi.fn(),
@@ -993,6 +994,69 @@ describe('POST /:id/periods/:periodId/close', () => {
       .post(`/gradebook/${GB_ID}/periods/${PERIOD_ID}/close`)
       .set('Authorization', `Bearer ${tok()}`)
     expect(res.status).toBe(200)
+  })
+})
+
+describe('Período de APE', () => {
+  const STUDENT_B = '66666666-6666-4666-8666-666666666666'
+  const ENTREGA_4 = { id: 'e4', code: 'ENTREGA_4', name: '4.ª Entrega', kind: 'ENTREGA', sortOrder: 100, isMeeting: true, requiresGeneralGrade: true, requiresConceptualJudgement: true }
+  const APE = { ...PERIOD, code: 'APE_DICIEMBRE', name: 'Diciembre · APE', kind: 'TRAMO', sortOrder: 110, level: 'EBI', isMeeting: true, requiresGeneralGrade: false, requiresConceptualJudgement: false }
+  const EBI_SCALE = {
+    id: 'ebi', code: 'NUMERICA_1_10', name: '1 a 10', minValueHundredths: 100, maxValueHundredths: 1000,
+    levels: [
+      { id: 'l1', label: 'En proceso', minValueHundredths: 100, maxValueHundredths: 499, isAlert: true, isPassing: false, sortOrder: 1 },
+      { id: 'l2', label: 'Suficiente', minValueHundredths: 500, maxValueHundredths: 1000, isAlert: false, isPassing: true, sortOrder: 2 },
+    ],
+  }
+
+  beforeEach(() => {
+    readyForClosure()
+    prismaMock.academicPeriod.findFirst.mockResolvedValue(APE)
+    prismaMock.academicPeriod.findMany.mockResolvedValue([ENTREGA_4, APE])
+    prismaMock.gradingScale.findUnique.mockResolvedValue(EBI_SCALE)
+    prismaMock.studentPendingSubject.findMany.mockResolvedValue([])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
+      { periodId: 'e4', grades: [{ studentId: STUDENT_A, meetingValueHundredths: 400 }, { studentId: STUDENT_B, meetingValueHundredths: 800 }] },
+    ])
+    rosterMock.mockResolvedValue([
+      { studentId: STUDENT_A, studentEnrollmentId: 'e1', firstName: 'Ana', lastName: 'Benítez', documentId: null },
+      { studentId: STUDENT_B, studentEnrollmentId: 'e2', firstName: 'Luis', lastName: 'Cabrera', documentId: null },
+    ])
+  })
+
+  it('la planilla dice quiénes van, con la R que traían, y sigue trayendo a todo el grupo', async () => {
+    const res = await request(app()).get(`/gradebook/${GB_ID}/periods/${PERIOD_ID}`).set('Authorization', `Bearer ${tok()}`)
+
+    expect(res.status).toBe(200)
+    expect(res.body.ape).toEqual({
+      reference: { periodId: 'e4', name: '4.ª Entrega' },
+      students: [{ studentId: STUDENT_A, valueHundredths: 400 }],
+      withoutGrade: 0,
+    })
+    expect(res.body.students.map((s: any) => s.studentId)).toEqual([STUDENT_A, STUDENT_B])
+    expect(res.body.canEdit).toBe(true)
+  })
+
+  it('fuera de una APE no manda a nadie', async () => {
+    prismaMock.academicPeriod.findFirst.mockResolvedValue(PERIOD)
+    const res = await request(app()).get(`/gradebook/${GB_ID}/periods/${PERIOD_ID}`).set('Authorization', `Bearer ${tok()}`)
+    expect(res.body.ape).toBeNull()
+    expect(prismaMock.studentPendingSubject.findMany).not.toHaveBeenCalled()
+  })
+
+  it('se califica a cualquiera del grupo, también a quien no iba: lo decide el liceo', async () => {
+    const res = await request(app())
+      .put(`/gradebook/${GB_ID}/periods/${PERIOD_ID}/grades`)
+      .set('Authorization', `Bearer ${tok()}`)
+      .send({ entries: [{ studentId: STUDENT_B, meetingValueHundredths: 700 }] })
+    expect(res.status).toBe(200)
+  })
+
+  it('cierra con R sólo en los que van: a los demás no se les pide nada', async () => {
+    prismaMock.periodGrade.findMany.mockResolvedValue([{ studentId: STUDENT_A, meetingValueHundredths: 600, conductValueHundredths: null, conceptualJudgement: null }])
+    const res = await request(app()).post(`/gradebook/${GB_ID}/periods/${PERIOD_ID}/close`).set('Authorization', `Bearer ${tok()}`)
+    expect(res.status).toBe(200)
+    expect(prismaMock.gradeBookPeriod.updateMany.mock.calls[0][0].data.status).toBe('CLOSED')
   })
 })
 

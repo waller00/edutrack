@@ -299,6 +299,8 @@ export default function CierreAlumnoBoard({
   const [groupJump, setGroupJump] = useState<{ periodId: string | null; n: number }>({ periodId: requestedPeriodId, n: 0 })
   // Cambia al guardar: el panel vuelve a contar lo que falta para cerrar.
   const [refreshKey, setRefreshKey] = useState(0)
+  // Cambia al cerrar o reabrir: la tabla del grupo vuelve a leer si se puede editar.
+  const [closureKey, setClosureKey] = useState(0)
   const [sheet, setSheet] = useState<ClosureSheet | null>(null)
   const [board, setBoard] = useState<BoardResponse | null>(null)
   const [draft, setDraft] = useState<Draft>({})
@@ -508,7 +510,11 @@ export default function CierreAlumnoBoard({
         canClose={detail.access.canGrade}
         refreshKey={refreshKey}
         initialPeriodId={requestedPeriodId}
-        onChanged={() => void loadStudent()}
+        unsaved={unsaved}
+        onChanged={() => {
+          setClosureKey((key) => key + 1)
+          void loadStudent()
+        }}
         onPickStudent={(studentId) => showStudent(studentId)}
         onOpenGroup={(periodId) => showGroup(periodId)}
       />
@@ -558,6 +564,7 @@ export default function CierreAlumnoBoard({
           key={`${groupJump.periodId ?? 'en-curso'}-${groupJump.n}`}
           gradeBookId={gradeBookId}
           initialPeriodId={groupJump.periodId ?? undefined}
+          reloadKey={closureKey}
           onDirtyChange={setGroupDirty}
           onSaved={() => setRefreshKey((key) => key + 1)}
         />
