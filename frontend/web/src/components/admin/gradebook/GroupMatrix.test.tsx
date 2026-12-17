@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import GroupMatrix, { isReportCardPeriod, reportCardsPath } from './GroupMatrix'
 import { api } from '@/lib/api/client'
@@ -6,7 +6,8 @@ import { downloadFile } from '@/lib/api/download'
 
 vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
 vi.mock('@/lib/api/download', () => ({ downloadFile: vi.fn().mockResolvedValue(undefined) }))
-const { authState, nav, decisions } = vi.hoisted(() => ({
+const { authState, nav, decisions, year } = vi.hoisted(() => ({
+  year: { query: '' },
   authState: { me: null as unknown },
   nav: { replace: vi.fn(), search: '' },
   /** Lo que la matriz le pide a «Juicios de la reunión» (ir a un alumno). */
@@ -26,6 +27,7 @@ vi.mock('./MeetingDecisions', async () => {
   }
 })
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => authState }))
+vi.mock('@/contexts/AdminSchoolYearContext', () => ({ useOptionalAdminSchoolYear: () => ({ schoolYearScopedQuery: year.query }) }))
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: nav.replace }),
   usePathname: () => '/libreta/reunion',
@@ -129,6 +131,7 @@ describe('<GroupMatrix />', () => {
     vi.clearAllMocks()
     authState.me = grant('gradebook.read')
     nav.search = ''
+    year.query = ''
     respond()
   })
 
@@ -276,6 +279,53 @@ describe('<GroupMatrix />', () => {
     expect(await screen.findByText('Díaz, Ana')).toBeInTheDocument()
     expect(screen.getByLabelText('Grupo')).toHaveValue('off-1::co-1')
     expect(screen.getByLabelText('Período')).toHaveValue('p-1')
+  })
+
+  it('si la matriz de otro grupo llega tarde, no pisa la del grupo elegido', async () => {
+    const two = [...GROUPS.data, { courseOfferingId: 'off-2', courseName: '6.º', courseOrientationId: null, orientationName: null, level: 'EMS' }]
+    const late: { send?: (value: unknown) => void } = {}
+    const row = matrix().students[0]
+    mockedApi.mockImplementation((path: string) => {
+      const url = String(path)
+      if (url.startsWith('/admin/gradebook/groups')) return Promise.resolve({ data: two })
+      if (url.startsWith('/admin/gradebook/periods')) return Promise.resolve(PERIODS)
+      if (url.startsWith('/admin/gradebook/meeting-records')) return Promise.resolve({ data: [] })
+      if (url.includes('courseOfferingId=off-1')) return new Promise((resolve) => { late.send = resolve })
+      return Promise.resolve(matrix({ students: [{ ...row, studentId: 'st-9', lastName: 'Melo', firstName: 'Eva' }] }))
+    })
+    render(<GroupMatrix />)
+
+    fireEvent.change(await screen.findByLabelText('Grupo'), { target: { value: 'off-1::co-1' } })
+    fireEvent.change(screen.getByLabelText('Período'), { target: { value: 'p-1' } })
+    await waitFor(() => expect(late.send).toBeDefined())
+    fireEvent.change(screen.getByLabelText('Grupo'), { target: { value: 'off-2::' } })
+    expect(await screen.findByText('Melo, Eva')).toBeInTheDocument()
+
+    await act(async () => late.send!(matrix()))
+    expect(screen.getByText('Melo, Eva')).toBeInTheDocument()
+    expect(screen.queryByText('Díaz, Ana')).not.toBeInTheDocument()
+  })
+
+  it('al cambiar de ciclo no queda la matriz del anterior con los filtros vacíos', async () => {
+    nav.search = 'grupo=off-1%3A%3Aco-1&periodo=p-1'
+    const { rerender } = render(<GroupMatrix />)
+    await screen.findByText('Díaz, Ana')
+
+    const plain = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation((path: string, ...rest) => {
+      const url = String(path)
+      if (url.startsWith('/admin/gradebook/groups')) {
+        return Promise.resolve({ data: [{ ...GROUPS.data[0], courseOfferingId: 'off-2025' }] })
+      }
+      if (url.startsWith('/admin/gradebook/periods')) return Promise.resolve({ data: [{ ...PERIODS.data[0], id: 'p-2025' }] })
+      return plain(path, ...rest)
+    })
+    year.query = '?schoolYearId=sy-2025'
+    rerender(<GroupMatrix />)
+
+    expect(await screen.findByText('Elegí un grupo y un período para ver la matriz.')).toBeInTheDocument()
+    expect(screen.queryByText('Díaz, Ana')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Grupo')).toHaveValue('')
   })
 
   it('pide la matriz del grupo con su orientación', async () => {

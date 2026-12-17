@@ -23,9 +23,10 @@ export function meetingStudentPath(query: MeetingStudentQuery, studentId: string
 }
 
 /**
- * El detalle del alumno del panel. Queda guardado por alumno mientras no cambien el grupo ni la
- * reunión: «Anterior / Siguiente» ida y vuelta no lo vuelve a pedir. El juicio de la reunión no
- * viene acá; una corrección de administración sí lo cambia, y por eso `refresh` lo vuelve a pedir.
+ * El detalle del alumno del panel. Queda guardado por alumno mientras el panel está abierto:
+ * «Anterior / Siguiente» ida y vuelta no lo vuelve a pedir. Al cerrarlo se olvida: si no, reabrirlo
+ * mostraba lo de antes aunque el docente hubiera cambiado una nota. El juicio de la reunión no viene
+ * acá; una corrección de administración sí lo cambia, y por eso `refresh` lo vuelve a pedir.
  */
 export function useMeetingStudent(query: MeetingStudentQuery | null, studentId: string | null) {
   const path = query && studentId ? meetingStudentPath(query, studentId) : null
@@ -37,6 +38,7 @@ export function useMeetingStudent(query: MeetingStudentQuery | null, studentId: 
 
   useEffect(() => {
     if (!path) {
+      cache.current.clear()
       setDetail({ status: 'idle' })
       return
     }
@@ -50,8 +52,9 @@ export function useMeetingStudent(query: MeetingStudentQuery | null, studentId: 
     quiet.current = false
     api<MeetingStudent>(path)
       .then((data) => {
+        if (!alive) return
         cache.current.set(path, data)
-        if (alive) setDetail({ status: 'ready', data })
+        setDetail({ status: 'ready', data })
       })
       .catch((err) => {
         if (alive) setDetail({ status: 'error', error: err instanceof Error ? err.message : 'No se pudo cargar el detalle del alumno' })

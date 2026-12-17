@@ -208,30 +208,56 @@ export default function GroupMatrix({ projection = false }: { projection?: boole
   const judgements = records.judgements
   const { detail, retry, refresh } = useMeetingStudent(meetingScope, openStudent?.studentId ?? null)
 
+  // Lo elegido ahora, para cuando llegan los grupos de otro ciclo.
+  const selection = useRef({ group, periodId })
+  selection.current = { group, periodId }
+
   useEffect(() => {
+    let alive = true
     void (async () => {
       try {
         const [g, p] = await Promise.all([
           api<{ data: Group[] }>(withSchoolYear('/admin/gradebook/groups', query)),
           api<{ data: Period[] }>(withSchoolYear('/admin/gradebook/periods', query)),
         ])
+        if (!alive) return
         setGroups(g.data)
         setPeriods(p.data)
-        // Lo que venía en la URL (al volver de la ficha, o un enlace compartido).
-        const initialGroup = g.data.find((x) => groupKey(x) === fromUrl.current.grupo) ?? null
-        if (initialGroup) setGroup(initialGroup)
-        if (p.data.some((x) => x.id === fromUrl.current.periodo)) setPeriodId(fromUrl.current.periodo)
+        // Lo elegido o, al entrar, lo que venía en la URL (al volver de la ficha, o un enlace
+        // compartido). Si cambió el ciclo, no está en las listas nuevas: se empieza de cero, en vez
+        // de dejar la matriz del ciclo anterior con los filtros vacíos.
+        const { group: chosen, periodId: chosenPeriod } = selection.current
+        const wantedGroup = chosen ? groupKey(chosen) : fromUrl.current.grupo
+        const wantedPeriod = chosenPeriod || fromUrl.current.periodo
+        const nextGroup = g.data.find((x) => groupKey(x) === wantedGroup) ?? null
+        const nextPeriod = p.data.some((x) => x.id === wantedPeriod) ? wantedPeriod : ''
+        setGroup(nextGroup)
+        setPeriodId(nextPeriod)
+        if (!nextGroup || !nextPeriod) {
+          setMatrix(null)
+          setOpenStudent(null)
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'No se pudieron cargar los grupos')
+        if (alive) setError(err instanceof Error ? err.message : 'No se pudieron cargar los grupos')
       } finally {
-        setLoading(false)
+        if (alive) setLoading(false)
       }
     })()
+    return () => {
+      alive = false
+    }
   }, [query])
+
+  // Sólo vale la última matriz pedida: si se cambia de grupo, la del anterior puede llegar después.
+  const matrixRequest = useRef(0)
 
   /** `quiet`: después de una corrección se relee sin «cargando», con la matriz a la vista. */
   const loadMatrix = useCallback(async (quiet = false) => {
-    if (!group || !periodId) return
+    const request = ++matrixRequest.current
+    if (!group || !periodId) {
+      setMatrixLoading(false)
+      return
+    }
     if (!quiet) {
       setError(null)
       setMatrixLoading(true)
@@ -239,11 +265,12 @@ export default function GroupMatrix({ projection = false }: { projection?: boole
     try {
       const params = new URLSearchParams({ courseOfferingId: group.courseOfferingId, periodId })
       if (group.courseOrientationId) params.set('courseOrientationId', group.courseOrientationId)
-      setMatrix(await api<Matrix>(`/admin/gradebook/group-matrix?${params}`))
+      const next = await api<Matrix>(`/admin/gradebook/group-matrix?${params}`)
+      if (request === matrixRequest.current) setMatrix(next)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo cargar la matriz')
+      if (request === matrixRequest.current) setError(err instanceof Error ? err.message : 'No se pudo cargar la matriz')
     } finally {
-      setMatrixLoading(false)
+      if (request === matrixRequest.current) setMatrixLoading(false)
     }
   }, [group, periodId])
 
