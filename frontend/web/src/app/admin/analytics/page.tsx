@@ -277,6 +277,12 @@ function roleChipLabel(role: string | undefined | null) {
       return 'Docentes'
     case 'STAFF':
       return 'Personal'
+    case 'ADSCRIPTO':
+      return 'Adscripción'
+    case 'DIRECCION':
+      return 'Dirección'
+    case 'SECRETARIA':
+      return 'Secretaría'
     case 'ADMIN':
       return 'Administradores'
     case '':

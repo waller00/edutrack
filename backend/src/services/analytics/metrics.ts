@@ -212,6 +212,9 @@ export function computeBreakdown(
 export const ROLE_BREAKDOWN_LABELS: Record<string, string> = {
   TEACHER: 'Docentes',
   STAFF: 'Personal',
+  ADSCRIPTO: 'Adscripción',
+  DIRECCION: 'Dirección',
+  SECRETARIA: 'Secretaría',
   ADMIN: 'Administradores',
 }
 

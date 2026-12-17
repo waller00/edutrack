@@ -7,7 +7,9 @@ import {
   computeRangeKpis,
   computeSeriesByGranularity,
   computeStatusDistribution,
+  ROLE_BREAKDOWN_LABELS,
 } from './metrics.js'
+import { BUILTIN_PROFILE_ROLES } from '../../identity/profile-permissions-defaults.js'
 
 function planned(overrides: Partial<PlannedInstance> & Pick<PlannedInstance, 'plannedInstanceId' | 'eventId' | 'plannedDate'>): PlannedInstance {
   return {
@@ -169,6 +171,14 @@ describe('buildDashboardBreakdowns', () => {
     expect(bd.byCourse).toHaveLength(1)
     expect(bd.byCourse[0]!.label).toBe('1ºA')
     expect(bd.byCourse[0]!.plannedCount).toBe(2)
+  })
+})
+
+describe('ROLE_BREAKDOWN_LABELS', () => {
+  it('nombra todos los perfiles del sistema: ninguno sale con su código en mayúsculas', () => {
+    for (const role of BUILTIN_PROFILE_ROLES) {
+      expect(ROLE_BREAKDOWN_LABELS[role], role).toMatch(/^[A-ZÁÉÍÓÚ][a-záéíóúñ]+$/)
+    }
   })
 })
 

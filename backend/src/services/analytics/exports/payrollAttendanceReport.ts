@@ -5,6 +5,7 @@ import { DateTime } from 'luxon'
 import type { AttendanceStatus, EventType } from '@prisma/client'
 import { prisma } from '../../../db/prisma.js'
 import { getAppTimezone } from '../../../config/app-timezone.js'
+import { ROLE_LABELS as PROFILE_ROLE_LABELS } from '../../../identity/profile-permissions-defaults.js'
 import { selectOrgRoleCode, attachRoleCode } from '../../../identity/user-role-prisma.js'
 import { getPlannedInstances } from '../planInstances.js'
 import { resolveAttendanceAndJustification } from '../resolveInstances.js'
@@ -120,11 +121,7 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   CITA_MEDICA: 'Cita médica',
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  TEACHER: 'Docente',
-  STAFF: 'Personal',
-  ADMIN: 'Administrador',
-}
+const ROLE_LABELS: Record<string, string> = PROFILE_ROLE_LABELS
 
 // ---------------------------------------------------------------------------
 // Helpers
