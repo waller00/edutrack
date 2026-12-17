@@ -43,7 +43,10 @@ export function canEditNationalId(role?: string): boolean {
 export { isStrongPassword, STRONG_PASSWORD_MESSAGE } from '@/lib/auth/password-strength'
 
 export function getProfileErrorMessage(error: unknown): string {
-  const message = String((error as { message?: string })?.message || '')
+  const { message: text, status } = (error ?? {}) as { message?: string; status?: number }
+  const message = String(text || '')
+  // Con `status` viene del cliente de la API, que ya lo explica en palabras de la persona.
+  if (typeof status === 'number' && message) return message
   if (message.includes('409')) return 'Usuario, correo o cédula ya registrados'
   if (message.includes('403')) return 'No tienes permisos para cambiar cédula/rol'
   return 'Error al guardar'
@@ -68,8 +71,8 @@ export function buildProfilePayload(params: {
 }): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     email: params.email.trim().toLowerCase(),
-    firstName: params.firstName,
-    lastName: params.lastName,
+    firstName: params.firstName.trim(),
+    lastName: params.lastName.trim(),
     phone: params.phoneLocal ? `+598${normalizeLocalPhoneUY(params.phoneLocal)}` : undefined,
     birthdate: params.birthdate ? new Date(params.birthdate).toISOString() : undefined,
   }

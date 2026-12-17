@@ -93,6 +93,36 @@ describe("syncKeycloakUserIdentity", () => {
     expect(puts).toHaveLength(1);
   });
 
+  it("cambia sólo el nombre y conserva correo, usuario y verificación", async () => {
+    const { fetchMock, puts } = buildFetchMock([{ status: 204 }]);
+    vi.stubGlobal("fetch", fetchMock);
+    const kc = await loadModule();
+
+    await kc.syncKeycloakUserIdentity({ kcId: "kc-1", firstName: "Leopoldo", lastName: "Giménez", requireAccount: true });
+    expect(puts).toEqual([
+      {
+        id: "kc-1",
+        username: "leopoldogimenez88@gmail.com",
+        email: "leopoldogimenez88@gmail.com",
+        firstName: "Leopoldo",
+        lastName: "Giménez",
+      },
+    ]);
+  });
+
+  it("sin poder leer la cuenta no hace nada, salvo que quien llama necesite saberlo", async () => {
+    const { fetchMock, puts } = buildFetchMock([]);
+    vi.stubGlobal("fetch", fetchMock);
+    const kc = await loadModule();
+    fetchMock.mockImplementation(async (url: string | URL) =>
+      String(url).endsWith("/token") ? jsonResponse(200, { access_token: "admin-token" }) : jsonResponse(404),
+    );
+
+    await expect(kc.syncKeycloakUserIdentity(input)).resolves.toBeUndefined();
+    await expect(kc.syncKeycloakUserIdentity({ ...input, requireAccount: true })).rejects.toThrow(/read user error 404/);
+    expect(puts).toHaveLength(0);
+  });
+
   it("falla si el reintento sin cambiar el username también es rechazado", async () => {
     const { fetchMock, puts } = buildFetchMock([
       { status: 400, body: READ_ONLY },

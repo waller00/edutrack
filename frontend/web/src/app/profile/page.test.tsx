@@ -270,14 +270,18 @@ describe('ProfilePage', () => {
     expect(mockedApi).not.toHaveBeenCalledWith('/auth/profile', expect.anything())
   })
 
-  it('muestra usuario y cédula como información para un docente y no los envía al guardar', async () => {
+  it('muestra el usuario bloqueado, sin abrir nada, y no lo envía al guardar', async () => {
     mockedApi.mockResolvedValueOnce({ ...baseMe }).mockResolvedValueOnce({ enabled: false })
       .mockResolvedValueOnce({}).mockResolvedValueOnce({ ...baseMe })
     renderProfile()
     await waitForProfileLoaded()
-    expect(screen.getByText(baseMe.username)).not.toBeVisible()
-    fireEvent.click(screen.getByText('Identificación de la cuenta'))
-    expect(screen.getByText(baseMe.username)).toBeVisible()
+    const usuario = screen.getByLabelText('Usuario')
+    expect(usuario).toBeVisible()
+    expect(usuario).toHaveValue(baseMe.username)
+    expect(usuario).toHaveAttribute('readonly')
+    expect(usuario).toHaveAccessibleDescription(/No se puede cambiar/)
+    expect(screen.getByText(baseMe.nationalId)).not.toBeVisible()
+    fireEvent.click(screen.getByText('Documento de identidad'))
     expect(screen.getByText(baseMe.nationalId)).toBeVisible()
     expect(screen.queryByLabelText('Cédula')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /guardar cambios/i }))
@@ -290,13 +294,33 @@ describe('ProfilePage', () => {
     expect(body.birthdate).toBe('1990-05-10T00:00:00.000Z')
   })
 
+  it('sin usuario asignado lo dice', async () => {
+    mockedApi.mockResolvedValueOnce({ ...baseMe, username: null }).mockResolvedValueOnce({ enabled: false })
+    renderProfile()
+    await waitForProfileLoaded()
+    expect(screen.getByLabelText('Usuario')).toHaveValue('Sin usuario asignado')
+  })
+
+  it('si el nombre no se pudo guardar, lo dice y conserva lo escrito', async () => {
+    const message = 'No pudimos guardar los cambios de tu cuenta. Probá de nuevo en un momento.'
+    mockedApi.mockResolvedValueOnce({ ...baseMe }).mockResolvedValueOnce({ enabled: false })
+      .mockRejectedValueOnce(Object.assign(new Error(message), { status: 503 }))
+    renderProfile()
+    await waitForProfileLoaded()
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Anabela' } })
+    fireEvent.click(screen.getByRole('button', { name: /guardar cambios/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(screen.queryByText('Perfil actualizado')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Anabela')
+  })
+
   it('permite a administración editar la cédula desde identificación', async () => {
     const admin = { ...baseMe, role: 'ADMIN', nationalId: '1.234.567-2' }
     mockedApi.mockResolvedValueOnce(admin).mockResolvedValueOnce({ enabled: false })
       .mockResolvedValueOnce({}).mockResolvedValueOnce(admin)
     renderProfile()
     await waitForProfileLoaded()
-    fireEvent.click(screen.getByText('Identificación de la cuenta'))
+    fireEvent.click(screen.getByText('Documento de identidad'))
     const ci = screen.getByLabelText('Cédula')
     expect(ci).toBeEnabled()
     fireEvent.change(ci, { target: { value: '12345672' } })

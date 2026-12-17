@@ -893,7 +893,7 @@ describe("auth routes (cuenta + registro, Keycloak)", () => {
     expect(saveSessionMock).toHaveBeenCalled();
   });
 
-  it("PUT /auth/profile devuelve 502 si falla la sincronización de correo en Keycloak", async () => {
+  it("PUT /auth/profile no guarda nada si el correo no se pudo cambiar en Keycloak", async () => {
     prismaMock.user.findUnique
       .mockResolvedValueOnce({ id: "user-1", email: "viejo@example.com", nationalId: "12345678" })
       .mockResolvedValueOnce(null);
@@ -902,7 +902,74 @@ describe("auth routes (cuenta + registro, Keycloak)", () => {
       .put("/auth/profile")
       .set(authHeader())
       .send({ email: "nuevo@example.com" });
-    expect(res.status).toBe(502);
+    // Nunca 502: Cloudflare cambia la página y el mensaje no llega.
+    expect(res.status).toBe(503);
+    expect(res.body.message).toMatch(/Probá de nuevo/);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
+  // Guardado sólo en EduTrack, el próximo login lo pisaba con el nombre viejo de Keycloak.
+  const leopo = { id: "user-1", email: "l@example.com", nationalId: "12345678", firstName: "Leopo", lastName: "Guimenez " };
+
+  it("PUT /auth/profile cambia el nombre también en Keycloak, sin tocar correo ni usuario", async () => {
+    prismaMock.user.findUnique.mockResolvedValue(leopo);
+    prismaMock.user.update.mockResolvedValue({ id: "user-1" });
+    const res = await request(appWithSession({ kcId: "kc-1" }))
+      .put("/auth/profile")
+      .set(authHeader())
+      .send({ email: "l@example.com", firstName: " Leopoldo ", lastName: "Giménez" });
+    expect(res.status).toBe(200);
+    expect(syncKeycloakUserIdentityMock).toHaveBeenCalledTimes(1);
+    expect(syncKeycloakUserIdentityMock.mock.calls[0][0]).toStrictEqual({
+      kcId: "kc-1",
+      firstName: "Leopoldo",
+      lastName: "Giménez",
+      requireAccount: true,
+    });
+    expect(prismaMock.user.update).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: { firstName: "Leopoldo", lastName: "Giménez", name: "Leopoldo Giménez" },
+    });
+  });
+
+  it("PUT /auth/profile no dice que guardó el nombre si Keycloak no lo tomó", async () => {
+    prismaMock.user.findUnique.mockResolvedValue(leopo);
+    syncKeycloakUserIdentityMock.mockRejectedValueOnce(new Error("kc down"));
+    const res = await request(appWithSession({ kcId: "kc-1" }))
+      .put("/auth/profile")
+      .set(authHeader())
+      .send({ firstName: "Leopoldo", lastName: "Giménez" });
+    expect(res.status).toBe(503);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Keycloak update user error 400: {"field":"firstName","errorMessage":"error-person-name-invalid-character"}', 400, /signo/],
+    ['Keycloak update user error 409: {"errorMessage":"User exists with same email"}', 409, /Correo/],
+  ])("PUT /auth/profile explica el rechazo de Keycloak: %s", async (detail, status, message) => {
+    prismaMock.user.findUnique.mockResolvedValue(leopo);
+    syncKeycloakUserIdentityMock.mockRejectedValueOnce(new Error(detail));
+    const res = await request(appWithSession({ kcId: "kc-1" }))
+      .put("/auth/profile")
+      .set(authHeader())
+      .send({ firstName: "Leo<poldo" });
+    expect(res.status).toBe(status);
+    expect(res.body.message).toMatch(message);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT /auth/profile guarda el celular aunque Keycloak falle, si nombre y correo son los mismos", async () => {
+    prismaMock.user.findUnique.mockResolvedValue({ ...leopo, lastName: "Guimenez" });
+    prismaMock.user.update.mockResolvedValue({ id: "user-1" });
+    syncKeycloakUserIdentityMock.mockRejectedValueOnce(new Error("kc down"));
+    const res = await request(appWithSession({ kcId: "kc-1" }))
+      .put("/auth/profile")
+      .set(authHeader())
+      .send({ email: "l@example.com", firstName: "Leopo", lastName: "Guimenez", phone: "+59899123456" });
+    expect(res.status).toBe(200);
+    expect(prismaMock.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ phone: "+59899123456" }) }),
+    );
   });
 
   // --- verify/resend: casos sin envío ---

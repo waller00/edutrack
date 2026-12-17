@@ -137,7 +137,9 @@ En vistas de administración, el **año lectivo activo** filtra listados (asiste
 
 - Recupero y cambio de contraseña: flujos de **Keycloak** (`/auth/account/password`, portal de cuenta).
 - Bloqueo/desbloqueo y reset de contraseña por administrador (Admin API Keycloak).
-- Onboarding y perfil (`/onboarding`, `/profile`).
+- Onboarding y perfil (`/onboarding`, `/profile`). En Mi perfil la persona cambia nombre, apellido,
+  correo, celular y fecha de nacimiento; el **usuario** se ve bloqueado. Nombre y correo se cambian
+  también en la cuenta de ingreso (Keycloak): si no se pueden cambiar ahí, no se guarda nada.
 - Auditoría de acciones sensibles.
 
 ---

@@ -458,6 +458,8 @@ export type SyncKeycloakUserIdentityInput = {
   firstName?: string | null;
   lastName?: string | null;
   emailVerified?: boolean;
+  /** Falla si no se puede leer la cuenta, en vez de no hacer nada: quien llama necesita saber que quedó guardado. */
+  requireAccount?: boolean;
 };
 
 export async function syncKeycloakUserIdentity(input: SyncKeycloakUserIdentityInput): Promise<void> {
@@ -469,7 +471,10 @@ export async function syncKeycloakUserIdentity(input: SyncKeycloakUserIdentityIn
   const currentRes = await kcFetch(`${base}/admin/realms/${realm}/users/${encodeURIComponent(input.kcId)}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!currentRes.ok) return;
+  if (!currentRes.ok) {
+    if (input.requireAccount) throw new Error(`Keycloak read user error ${currentRes.status}`);
+    return;
+  }
 
   const current = (await currentRes.json()) as Record<string, unknown>;
   const next = {

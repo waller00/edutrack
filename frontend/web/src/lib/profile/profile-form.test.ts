@@ -99,6 +99,11 @@ describe('getProfileErrorMessage / getPasswordErrorMessage', () => {
     expect(getProfileErrorMessage({ message: '409 conflict' })).toContain('registrados')
     expect(getProfileErrorMessage({ message: '403 forbidden' })).toContain('permisos')
     expect(getProfileErrorMessage({ message: '500' })).toBe('Error al guardar')
+    expect(getProfileErrorMessage(null)).toBe('Error al guardar')
+  })
+
+  it('muestra lo que explicó el sistema', () => {
+    expect(getProfileErrorMessage({ message: 'Correo ya registrado', status: 409 })).toBe('Correo ya registrado')
   })
 
   it('401 en contraseña', () => {
@@ -108,6 +113,13 @@ describe('getProfileErrorMessage / getPasswordErrorMessage', () => {
 })
 
 describe('buildProfilePayload', () => {
+  it('manda nombre y apellido sin espacios de más', () => {
+    const p = buildProfilePayload({
+      email: 'a@b.com', firstName: ' Leopoldo ', lastName: 'Giménez ', phoneLocal: '', birthdate: '', nationalId: '', isAdmin: false,
+    })
+    expect(p).toMatchObject({ firstName: 'Leopoldo', lastName: 'Giménez' })
+  })
+
   it('sin admin no incluye nationalId', () => {
     const p = buildProfilePayload({
       email: 'A@B.COM',

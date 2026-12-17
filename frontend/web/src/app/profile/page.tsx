@@ -1,7 +1,7 @@
 'use client'
 import type { FormEvent } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Bell, ChevronDown, ExternalLink, FileText, Mail, Save, ShieldCheck, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Bell, ChevronDown, ExternalLink, FileText, Lock, Mail, Save, ShieldCheck, X } from 'lucide-react'
 import { PendingButtonContent } from '@/components/common/PendingButtonContent'
 import { api } from '@/lib/api/client'
 import { accountRecoveryCodesUrl, accountTwoFactorUrl } from '@/lib/auth/urls'
@@ -252,7 +252,19 @@ export default function ProfilePage() {
                 <input id="profile-last-name" value={lastName} onChange={e => setLastName(e.target.value)} autoComplete="family-name" className="input-field" />
               </div>
             </div>
-            <div className="sm:col-span-2">
+            {/* El usuario se ve siempre, pero no se edita: es con el que la persona ingresa. */}
+            <div className="min-w-0">
+              <label htmlFor="profile-username" className="mb-2 block text-sm font-medium text-slate-700">Usuario</label>
+              <div className="relative">
+                <input id="profile-username" value={username || 'Sin usuario asignado'} readOnly aria-describedby="profile-username-hint"
+                  autoComplete="off" className="input-field cursor-not-allowed bg-slate-100 pr-10 text-slate-600" />
+                <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden />
+              </div>
+              <p id="profile-username-hint" className="mt-1 text-xs text-slate-500">
+                {username ? 'Ingresás con este usuario o con tu correo. No se puede cambiar.' : 'Ingresás con tu correo.'}
+              </p>
+            </div>
+            <div className="min-w-0">
               <label htmlFor="profile-email" className="mb-2 block text-sm font-medium text-slate-700">Correo</label>
               <input id="profile-email" value={email} onChange={e => setEmail(e.target.value)} className="input-field" placeholder="tu@correo.com" type="email" autoComplete="email" />
             </div>
@@ -260,23 +272,17 @@ export default function ProfilePage() {
           </fieldset>
           <details className="group rounded-lg border border-slate-200">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 text-sm font-medium text-slate-600 [&::-webkit-details-marker]:hidden">
-              Identificación de la cuenta<ChevronDown className="h-4 w-4 shrink-0 transition group-open:rotate-180" aria-hidden />
+              Documento de identidad<ChevronDown className="h-4 w-4 shrink-0 transition group-open:rotate-180" aria-hidden />
             </summary>
-            <div className="grid gap-4 border-t border-slate-100 p-3 sm:grid-cols-2">
-              <div>
-                <p className="text-xs font-medium text-slate-500">Usuario</p>
-                <p className="mt-1 break-words text-sm text-slate-700">{username || 'Sin usuario asignado'}</p>
-              </div>
-              <div>
-                {isAdmin ? <>
-                  <label htmlFor="profile-national-id" className="mb-2 block text-sm font-medium text-slate-700">Cédula</label>
-                  <input id="profile-national-id" value={nationalId} onChange={e => setNationalId(formatCI(e.target.value))} disabled={saving} inputMode="numeric" className="input-field" placeholder="1.234.567-8" />
-                </> : <>
-                  <p className="text-xs font-medium text-slate-500">Cédula</p>
-                  <p className="mt-1 text-sm text-slate-700">{nationalId || 'Sin cédula registrada'}</p>
-                  <p className="mt-1 text-xs text-slate-500">Para corregirla, contactá a administración.</p>
-                </>}
-              </div>
+            <div className="border-t border-slate-100 p-3">
+              {isAdmin ? <>
+                <label htmlFor="profile-national-id" className="mb-2 block text-sm font-medium text-slate-700">Cédula</label>
+                <input id="profile-national-id" value={nationalId} onChange={e => setNationalId(formatCI(e.target.value))} disabled={saving} inputMode="numeric" className="input-field" placeholder="1.234.567-8" />
+              </> : <>
+                <p className="text-xs font-medium text-slate-500">Cédula</p>
+                <p className="mt-1 text-sm text-slate-700">{nationalId || 'Sin cédula registrada'}</p>
+                <p className="mt-1 text-xs text-slate-500">Para corregirla, contactá a administración.</p>
+              </>}
             </div>
           </details>
           <div className="flex justify-end border-t border-slate-100 pt-4">

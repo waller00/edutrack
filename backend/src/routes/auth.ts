@@ -229,6 +229,10 @@ async function validateAndBuildProfileUpdate(data: {
       data.lastName ?? me.lastName ?? undefined,
     );
   }
+  const identityChanged =
+    update.email !== undefined ||
+    (data.firstName !== undefined && data.firstName !== me.firstName) ||
+    (data.lastName !== undefined && data.lastName !== me.lastName);
 
   const phone = validatePhoneUpdate(data.phone);
   if (phone !== undefined) update.phone = phone;
@@ -236,7 +240,48 @@ async function validateAndBuildProfileUpdate(data: {
   const birthdate = validateBirthdateUpdate(data.birthdate);
   if (birthdate !== undefined) update.birthdate = birthdate;
 
-  return update;
+  return { update, identityChanged };
+}
+
+/** Por qué no se pudo cambiar el nombre o el correo en la cuenta de ingreso, en palabras de quien lo pidió. */
+function accessIdentityError(error: unknown): { status: number; message: string } {
+  const detail = error instanceof Error ? error.message : "";
+  if (detail.includes("error-person-name-invalid-character")) {
+    return { status: 400, message: "El nombre o el apellido tiene un signo que no se puede usar." };
+  }
+  if (detail.startsWith("Keycloak update user error 409")) return { status: 409, message: "Correo ya registrado" };
+  // 503 y no 502: Cloudflare cambia los 502/504 por su propia página y el mensaje no llega.
+  return { status: 503, message: "No pudimos guardar los cambios de tu cuenta. Probá de nuevo en un momento." };
+}
+
+/**
+ * El nombre y el correo se guardan también en la cuenta de ingreso (Keycloak): cada login copia los
+ * de ahí a EduTrack, así que guardados sólo acá volvían a los anteriores al entrar de nuevo. Va
+ * antes de guardar en EduTrack: si falla, no se guarda nada y la pantalla no dice que quedó.
+ *
+ * El nombre se manda aunque acá ya sea el mismo, por si el de la cuenta quedó viejo; en ese caso un
+ * fallo no frena el resto (el celular, por ejemplo).
+ */
+async function syncAccessIdentity(
+  kcId: string | undefined,
+  update: Record<string, unknown>,
+  identityChanged: boolean,
+): Promise<{ status: number; message: string } | null> {
+  const { email, firstName, lastName } = update as { email?: string; firstName?: string; lastName?: string };
+  if (!kcId || !(email || firstName || lastName)) return null;
+  try {
+    await syncKeycloakUserIdentity({
+      kcId,
+      ...(email ? { email, emailVerified: false } : {}),
+      firstName,
+      lastName,
+      requireAccount: true,
+    });
+    return null;
+  } catch (error) {
+    console.error("[profile] no se pudo actualizar la cuenta de ingreso:", error);
+    return identityChanged ? accessIdentityError(error) : null;
+  }
 }
 
 r.get("/check-username", rateLimit(CHECK_USERNAME_LIMIT), async (req, res) => {
@@ -571,8 +616,8 @@ r.put("/profile", authGuard, async (req, res) => {
     email: z.string().email().optional(),
     username: usernameSchema.optional(),
     nationalId: z.string().min(6).max(20).optional(),
-    firstName: z.string().min(1).max(80).optional(),
-    lastName: z.string().min(1).max(80).optional(),
+    firstName: z.string().trim().min(1).max(80).optional(),
+    lastName: z.string().trim().min(1).max(80).optional(),
     phone: z.string().min(7).max(20).optional(),
     birthdate: z.string().min(8).max(32).optional(),
     role: z.enum(["ADMIN", "STAFF", "TEACHER"]).optional(),
@@ -581,12 +626,13 @@ r.put("/profile", authGuard, async (req, res) => {
   if (!parsed.success) return res.status(400).json({ message: firstZodIssueMessage(parsed.error) });
 
   let data: Record<string, unknown>;
+  let identityChanged: boolean;
   try {
-    data = await validateAndBuildProfileUpdate({
+    ({ update: data, identityChanged } = await validateAndBuildProfileUpdate({
       userId: u.sub,
       userRole: u.role,
       ...parsed.data,
-    });
+    }));
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     return mapProfileUpdateError(error, res);
@@ -602,20 +648,11 @@ r.put("/profile", authGuard, async (req, res) => {
     }
   }
 
-  if (typeof data.email === "string") {
-    const session = (req as any).bffSession as { kcId?: string } | undefined;
-    if (session?.kcId) {
-      try {
-        await syncKeycloakUserIdentity({ kcId: session.kcId, email: data.email, emailVerified: false });
-      } catch (error) {
-        console.error("[profile] no se pudo sincronizar correo:", error);
-        return res.status(502).json({ message: "No se pudo actualizar el correo de acceso." });
-      }
-    }
-  }
+  const session = (req as any).bffSession as { kcId?: string; email?: string } | undefined;
+  const rejected = await syncAccessIdentity(session?.kcId, data, identityChanged);
+  if (rejected) return res.status(rejected.status).json({ message: rejected.message });
 
   const updated = await prisma.user.update({ where: { id: u.sub }, data });
-  const session = (req as any).bffSession as { email?: string } | undefined;
   if (session && typeof data.email === "string") {
     session.email = data.email;
     await saveSession(session as Parameters<typeof saveSession>[0]).catch((error) => {

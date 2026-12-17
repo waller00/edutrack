@@ -110,6 +110,11 @@ docker compose up -d --build auth  # rebuild solo el backend
 > y username los edita el usuario en la consola de Keycloak: buscar por ellos es tomar cuentas ajenas.
 > Toda alta que crea la cuenta en Keycloak guarda el vínculo con `linkKeycloakAccount`.
 
+> **Nombre y correo de Mi perfil se guardan primero en Keycloak** (`syncAccessIdentity`, `PUT
+> /auth/profile`): cada ingreso copia los de Keycloak a `User`, así que guardados sólo acá volvían a
+> los anteriores al entrar de nuevo. Si Keycloak no los toma, no se guarda nada y se dice (503, nunca
+> 502). El usuario se muestra bloqueado: sale del nombre al crear la cuenta y no se cambia desde ahí.
+
 > **El alta nunca toma una cuenta de Keycloak existente** (`createKeycloakUser` con `isAppAccount`).
 > Antes, ante el mismo correo, reutilizaba esa cuenta y le ponía la contraseña de quien se
 > registraba: con el correo de otro era quedarse con su cuenta. Si es de un usuario de EduTrack, 409
