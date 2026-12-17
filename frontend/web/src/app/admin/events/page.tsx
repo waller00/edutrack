@@ -53,6 +53,16 @@ import {
 } from '@/lib/admin/event-recurrence'
 import ScrollRegion from '@/components/common/ScrollRegion'
 import ModuleHeader from '@/components/common/ModuleHeader'
+import ConfirmDialog from '@/components/common/ConfirmDialog'
+import { resolveRealEventId } from '@/lib/events/event-instance-id'
+import {
+  cancelledMessage,
+  deletedMessage,
+  removalDialogCopy,
+  type RemovalAction,
+  type RemovalMode,
+  type RemovalPreviewItem,
+} from '@/lib/admin/event-removal'
 
 type CourseOpt = { id: string; name: string; code: string | null; isActive?: boolean }
 type CourseOrientationOpt = {
@@ -100,6 +110,9 @@ type Event = {
   isRecurring: boolean
   daysOfWeek: number[]
   recurrenceEnd?: string
+  /** Vigencia de esta versión: editar una serie con asistencias, o cortarla al cancelarla, la parte. */
+  effectiveFrom?: string | null
+  effectiveUntil?: string | null
   childEvents?: OccurrenceChild[]
   _count: {
     attendances: number
@@ -327,7 +340,16 @@ function formatEventTimeRange(event: Pick<Event, 'startTime' | 'endTime'>): stri
   return `${start}-${end}`
 }
 
-function formatEventRecurrenceLabel(event: Pick<Event, 'isRecurring' | 'recurrenceType' | 'recurrenceEnd'>): string {
+/** Fin de una serie: el de la repetición o el de su vigencia, el que llegue antes. */
+function seriesEnd(event: Pick<Event, 'recurrenceEnd' | 'effectiveUntil'>): string | null {
+  const ends = [event.recurrenceEnd, event.effectiveUntil].filter((end): end is string => Boolean(end))
+  if (ends.length === 0) return null
+  return ends.reduce((a, b) => (new Date(a).getTime() <= new Date(b).getTime() ? a : b))
+}
+
+function formatEventRecurrenceLabel(
+  event: Pick<Event, 'isRecurring' | 'recurrenceType' | 'recurrenceEnd' | 'effectiveFrom' | 'effectiveUntil'>,
+): string {
   if (!event.isRecurring || event.recurrenceType === 'NONE') return 'Evento único'
   const type =
     event.recurrenceType === 'DAILY'
@@ -335,11 +357,16 @@ function formatEventRecurrenceLabel(event: Pick<Event, 'isRecurring' | 'recurren
       : event.recurrenceType === 'MONTHLY'
         ? 'Mensual'
         : 'Semanal'
-  const end = event.recurrenceEnd ? `hasta ${formatDateInUruguay(event.recurrenceEnd)}` : 'hasta cierre del ciclo'
-  return `${type}, ${end}`
+  // Una versión (de una edición, o lo que quedó cancelado al cortar la serie) dice desde cuándo vale.
+  const from = event.effectiveFrom ? `desde ${formatDateInUruguay(event.effectiveFrom)} ` : ''
+  const endAt = seriesEnd(event)
+  const end = endAt ? `hasta ${formatDateInUruguay(endAt)}` : 'hasta cierre del ciclo'
+  return `${type}, ${from}${end}`
 }
 
-function formatEventScheduleSummary(event: Pick<Event, 'isRecurring' | 'recurrenceType' | 'daysOfWeek' | 'startDate' | 'startTime' | 'endTime' | 'recurrenceEnd'>): string {
+function formatEventScheduleSummary(
+  event: Pick<Event, 'isRecurring' | 'recurrenceType' | 'daysOfWeek' | 'startDate' | 'startTime' | 'endTime' | 'recurrenceEnd' | 'effectiveFrom' | 'effectiveUntil'>,
+): string {
   return `${formatWeekdayList(eventAssignedWeekdays(event))} · ${formatEventTimeRange(event)} · ${formatEventRecurrenceLabel(event)}`
 }
 
@@ -694,6 +721,9 @@ function AdminEventsContent() {
   const [message, setMessage] = useState('')
   const [selectedEventIds, setSelectedEventIds] = useState<string[]>([])
   const [deletingSelected, setDeletingSelected] = useState(false)
+  /** Confirmación de cancelar o eliminar, con lo que pasa con cada actividad (`removal-preview`). */
+  const [removal, setRemoval] = useState<{ action: RemovalAction; ids: string[]; items: RemovalPreviewItem[] } | null>(null)
+  const [removalPending, setRemovalPending] = useState(false)
   const [importingEvents, setImportingEvents] = useState(false)
   const [importErrors, setImportErrors] = useState<EventImportError[]>([])
   const importInputRef = useRef<HTMLInputElement | null>(null)
@@ -1325,17 +1355,72 @@ function AdminEventsContent() {
     }
   }
 
-  async function cancelEvent(id: string, reason?: string) {
+  /**
+   * Antes de cancelar o eliminar se pregunta al servidor qué pasa con cada una: una serie que ya
+   * tuvo clases no se borra (termina y lo que viene queda cancelado), y lo que ya pasó entero sale
+   * de la asistencia del personal. La confirmación lo dice con esas palabras.
+   */
+  async function openRemoval(action: RemovalAction, rawIds: string[]) {
+    const ids = Array.from(new Set(rawIds.map((id) => resolveRealEventId({ id }))))
+    if (ids.length === 0) return
+    setMessage('')
+    setRemovalPending(true)
     try {
-      await api(`/events/${id}/cancel`, {
-        method: 'PUT',
-        body: JSON.stringify({ reason })
-      })
-      
-      setMessage('✅ Actividad cancelada correctamente')
+      const preview = await api<{ items: RemovalPreviewItem[] }>(
+        `/events/removal-preview?ids=${ids.map(encodeURIComponent).join(',')}`,
+      )
+      setRemoval({ action, ids, items: preview.items })
+    } catch (error: unknown) {
+      setMessage(`❌ ${getApiErrorDetail(error)}`)
+    } finally {
+      setRemovalPending(false)
+    }
+  }
+
+  function closeRemoval() {
+    if (!removalPending) setRemoval(null)
+  }
+
+  async function confirmRemoval() {
+    if (!removal) return
+    const { action, items } = removal
+    if (items.length === 0) {
+      setRemoval(null)
+      return
+    }
+    setRemovalPending(true)
+    try {
+      if (action === 'cancel') {
+        const target = items[0]
+        const result = await api<{ removal?: { mode?: RemovalMode; endsOn?: string | null } }>(`/events/${target.id}/cancel`, {
+          method: 'PUT',
+          body: JSON.stringify({}),
+        })
+        setMessage(cancelledMessage(target.title, result?.removal, getTodayYmdInUruguay()))
+      } else {
+        setDeletingSelected(true)
+        const done: Array<{ mode?: RemovalMode } | null> = []
+        let failed = 0
+        for (const target of items) {
+          try {
+            const result = await api<{ removal?: { mode?: RemovalMode } | null }>(`/events/${target.id}`, { method: 'DELETE' })
+            done.push(result?.removal ?? null)
+          } catch {
+            failed += 1
+          }
+        }
+        setMessage(deletedMessage(done, failed))
+        setSelectedEventIds([])
+      }
+      setRemoval(null)
       await loadEvents()
-    } catch (error: any) {
-      setMessage(`❌ Error: ${error.message || 'Error al cancelar evento'}`)
+      if (view === 'calendar') await loadCalendarEvents()
+    } catch (error: unknown) {
+      setRemoval(null)
+      setMessage(`❌ ${getApiErrorDetail(error)}`)
+    } finally {
+      setRemovalPending(false)
+      setDeletingSelected(false)
     }
   }
 
@@ -1350,24 +1435,6 @@ function AdminEventsContent() {
       await loadEvents()
     } catch (error: any) {
       setMessage(`❌ Error: ${error.message || 'Error al reactivar evento'}`)
-    }
-  }
-
-  async function deleteSelectedEvents() {
-    if (selectedEventIds.length === 0) return
-    if (!confirm(`¿Estás seguro de eliminar ${selectedEventIds.length} eventos seleccionados?`)) return
-
-    setDeletingSelected(true)
-    setMessage('')
-    try {
-      await Promise.all(selectedEventIds.map((id) => api(`/events/${id}`, { method: 'DELETE' })))
-      setMessage(`✅ Se eliminaron ${selectedEventIds.length} eventos seleccionados`)
-      setSelectedEventIds([])
-      await loadEvents()
-    } catch (error: any) {
-      setMessage(`❌ Error: ${error.message || 'Error al eliminar eventos seleccionados'}`)
-    } finally {
-      setDeletingSelected(false)
     }
   }
 
@@ -1409,6 +1476,10 @@ function AdminEventsContent() {
       if (importInputRef.current) importInputRef.current.value = ''
     }
   }
+
+  const removalCopy = removal
+    ? removalDialogCopy(removal.action, removal.items, getTodayYmdInUruguay(), removal.ids.length)
+    : null
 
   function toggleEventSelection(id: string) {
     setSelectedEventIds((prev) =>
@@ -1673,8 +1744,8 @@ function AdminEventsContent() {
               </span>
               {canDelete && <button
                 type="button"
-                onClick={deleteSelectedEvents}
-                disabled={selectedEventIds.length === 0 || deletingSelected}
+                onClick={() => void openRemoval('delete', selectedEventIds)}
+                disabled={selectedEventIds.length === 0 || deletingSelected || removalPending}
                 className="inline-flex items-center rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deletingSelected ? 'Eliminando…' : 'Eliminar seleccionadas'}
@@ -1840,11 +1911,11 @@ function AdminEventsContent() {
                       Editar
                     </button>}
                     {event.status !== 'CANCELLED' ? (
-                      canCancel && <button onClick={() => cancelEvent(event.id)} className="font-medium text-yellow-600">
+                      canCancel && <button onClick={() => void openRemoval('cancel', [event.id])} disabled={removalPending} className="font-medium text-yellow-600 disabled:opacity-50">
                         Cancelar
                       </button>
                     ) : (
-                      canUpdate && <button onClick={() => reactivateEvent(event.id)} className="font-medium text-green-600">
+                      canUpdate && <button onClick={() => reactivateEvent(resolveRealEventId(event))} className="font-medium text-green-600">
                         Reactivar
                       </button>
                     )}
@@ -1983,14 +2054,15 @@ function AdminEventsContent() {
                           </button>}
                           {event.status !== 'CANCELLED' ? (
                             canCancel && <button
-                              onClick={() => cancelEvent(event.id)}
-                              className="text-yellow-600 hover:text-yellow-900"
+                              onClick={() => void openRemoval('cancel', [event.id])}
+                              disabled={removalPending}
+                              className="text-yellow-600 hover:text-yellow-900 disabled:opacity-50"
                             >
                               Cancelar
                             </button>
                           ) : (
                             canUpdate && <button
-                              onClick={() => reactivateEvent(event.id)}
+                              onClick={() => reactivateEvent(resolveRealEventId(event))}
                               className="text-green-600 hover:text-green-900"
                             >
                               Reactivar
@@ -2072,6 +2144,19 @@ function AdminEventsContent() {
           }}
           onSaved={setMessage}
         />
+
+        {removalCopy ? (
+          <ConfirmDialog
+            title={removalCopy.title}
+            message={removalCopy.message}
+            confirmLabel={removalCopy.confirmLabel}
+            cancelLabel="Volver"
+            tone={removalCopy.tone}
+            pending={removalPending}
+            onConfirm={() => void confirmRemoval()}
+            onCancel={closeRemoval}
+          />
+        ) : null}
 
         {ownerPrompt ? (
           <GradeBookOwnerDialog
@@ -2517,7 +2602,10 @@ function AdminEventsContent() {
                     <option value="SCHEDULED">Programado</option>
                     <option value="IN_PROGRESS">En curso</option>
                     <option value="COMPLETED">Completado</option>
-                    <option value="CANCELLED">Cancelado</option>
+                    {/* Se cancela con «Cancelar», que dice qué pasa con lo que ya se dio. */}
+                    {events.find((e) => e.id === editingEvent.id)?.status === 'CANCELLED' ? (
+                      <option value="CANCELLED">Cancelado</option>
+                    ) : null}
                     <option value="EXPIRED">Vencido</option>
                   </select>
                 </div>

@@ -27,6 +27,13 @@ export type OccurrenceEvent = {
   recurrenceType: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY'
   daysOfWeek: number[]
   recurrenceEnd?: string | null
+  /**
+   * Vigencia de esta versión de la serie (inclusive). Editar una serie con asistencias, o
+   * cancelarla cuando ya tuvo clases, la parte en versiones con el mismo inicio: sin esto cada
+   * día salía repetido (la versión vieja y la nueva, o la cancelada).
+   */
+  effectiveFrom?: string | null
+  effectiveUntil?: string | null
   status?: string
   childEvents?: OccurrenceChild[]
 }
@@ -87,10 +94,19 @@ export function eventAssignedWeekdays(
   return day === null ? [] : [day]
 }
 
+/** ¿La fecha cae dentro de la vigencia de esta versión? Lo mismo que `effectiveWindowIncludesYmd`. */
+function withinEffectiveWindow(event: OccurrenceEvent, ymd: string): boolean {
+  const fromYmd = ymdInUruguay(event.effectiveFrom)
+  const untilYmd = ymdInUruguay(event.effectiveUntil)
+  if (fromYmd && ymd < fromYmd) return false
+  return !(untilYmd && ymd > untilYmd)
+}
+
 /** ¿El evento ocurre en una fecha concreta (YYYY-MM-DD)? Resuelve la recurrencia (sin excepciones). */
 export function eventOccursOnYmd(event: OccurrenceEvent, ymd: string): boolean {
   const startYmd = ymdInUruguay(event.startDate)
   if (!startYmd) return false
+  if (!withinEffectiveWindow(event, ymd)) return false
 
   if (!event.isRecurring || event.recurrenceType === 'NONE') {
     return ymd === startYmd

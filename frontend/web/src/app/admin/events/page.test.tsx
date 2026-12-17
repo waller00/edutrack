@@ -165,13 +165,27 @@ describe('AdminEvents', () => {
     expect(JSON.parse(importCall[1]!.body as string)).toEqual({ rows: [{ titulo: 'Reunión', tipo: 'REUNION', fecha: '2026-10-12', hora_inicio: '09:00', hora_fin: '10:00', asignado_a: 'profe1' }] })
   })
 
-  it('cancela evento vía API', async () => {
+  /** Lo que el servidor dice que pasa con cada actividad antes de cancelarla o eliminarla. */
+  const preview = (overrides: Record<string, unknown> = {}) => ({
+    id: 'e1',
+    title: 'Clase matutina',
+    isRecurring: false,
+    alreadyCancelled: false,
+    mode: 'CANCEL',
+    endsOn: null,
+    pastOccurrences: 0,
+    futureSubstitutions: 0,
+    ...overrides,
+  })
+
+  it('cancela evento vía API después de confirmar', async () => {
     mockedApi.mockImplementation(async (url: string, init?: RequestInit) => {
       if (String(url).includes('events/all')) {
         return { total: 1, page: 1, pageSize: 20, data: [baseEvent] }
       }
       if (String(url).includes('admin/users')) return { data: [] }
-      if (String(url).includes('/events/e1/cancel') && init?.method === 'PUT') return {}
+      if (String(url) === '/events/removal-preview?ids=e1') return { items: [preview()] }
+      if (String(url).includes('/events/e1/cancel') && init?.method === 'PUT') return { removal: { mode: 'CANCEL', endsOn: null } }
       return {}
     })
 
@@ -180,12 +194,41 @@ describe('AdminEvents', () => {
 
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Cancelar' }))
 
+    const dialog = await screen.findByRole('dialog', { name: 'Cancelar «Clase matutina»' })
+    expect(within(dialog).getByText('Todavía no pasó: se cancela. «Reactivar» la devuelve.')).toBeInTheDocument()
+    expect(mockedApi).not.toHaveBeenCalledWith('/events/e1/cancel', expect.anything())
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar actividad' }))
+
     await waitFor(() =>
-      expect(mockedApi).toHaveBeenCalledWith(
-        '/events/e1/cancel',
-        expect.objectContaining({ method: 'PUT', body: JSON.stringify({ reason: undefined }) }),
-      ),
+      expect(mockedApi).toHaveBeenCalledWith('/events/e1/cancel', expect.objectContaining({ method: 'PUT', body: '{}' })),
     )
+    expect(await screen.findByText('✅ Actividad cancelada correctamente')).toBeInTheDocument()
+  })
+
+  it('una serie que ya tuvo clases dice que lo pasado queda, y «Volver» no cancela nada', async () => {
+    mockedApi.mockImplementation(async (url: string) => {
+      if (String(url).includes('events/all')) {
+        return { total: 1, page: 1, pageSize: 20, data: [baseEvent] }
+      }
+      if (String(url).includes('admin/users')) return { data: [] }
+      if (String(url).startsWith('/events/removal-preview')) {
+        return { items: [preview({ isRecurring: true, mode: 'END', endsOn: ymdOffset(0), pastOccurrences: 34, futureSubstitutions: 1 })] }
+      }
+      return {}
+    })
+
+    render(<AdminEvents />)
+    await screen.findAllByText('Clase matutina')
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Cancelar' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Cancelar «Clase matutina»' })
+    expect(dialog).toHaveTextContent('Ya tuvo 34 clases: quedan en la asistencia del personal y en la liquidación.')
+    expect(dialog).toHaveTextContent('Termina hoy y lo que viene queda cancelado.')
+    expect(dialog).toHaveTextContent('Se borra 1 suplencia que estaba prevista.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Volver' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mockedApi.mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(false)
   })
 
   it('muestra hora fin aunque el backend guarde endDate vacío para eventos del mismo día', async () => {
@@ -276,7 +319,10 @@ describe('AdminEvents', () => {
         return { total: 1, page: 1, pageSize: 20, data: [baseEvent] }
       }
       if (String(url).includes('admin/users')) return { data: [] }
-      if (String(url).endsWith('/events/e1') && init?.method === 'DELETE') return {}
+      if (String(url) === '/events/removal-preview?ids=e1') {
+        return { items: [preview({ mode: 'CANCEL_PAST', pastOccurrences: 1 })] }
+      }
+      if (String(url).endsWith('/events/e1') && init?.method === 'DELETE') return { removal: { mode: 'CANCEL_PAST' } }
       return {}
     })
 
@@ -291,9 +337,16 @@ describe('AdminEvents', () => {
     await waitFor(() => expect(deleteButton).toBeEnabled())
     fireEvent.click(deleteButton)
 
+    // Nada de `confirm()` del navegador: la confirmación es de EduTrack y dice qué se pierde.
+    const dialog = await screen.findByRole('dialog', { name: 'Eliminar «Clase matutina»' })
+    expect(dialog).toHaveTextContent('Ya pasó: sale de la asistencia del personal y de la liquidación')
+    expect(window.confirm).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Eliminar' }))
+
     await waitFor(() =>
       expect(mockedApi).toHaveBeenCalledWith('/events/e1', expect.objectContaining({ method: 'DELETE' })),
     )
+    expect(await screen.findByText('✅ Se eliminó 1 actividad.')).toBeInTheDocument()
   })
 
   it('selecciona todos los eventos desde la cabecera', async () => {

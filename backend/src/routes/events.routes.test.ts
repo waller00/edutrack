@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import request from "supertest";
 import express from "express";
 import cookieParser from "cookie-parser";
@@ -26,7 +26,8 @@ const { prismaMock } = vi.hoisted(() => ({
       count: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
-    substitution: { findMany: vi.fn().mockResolvedValue([]) },
+    substitution: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    attendance: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
   },
 }));
 
@@ -1335,7 +1336,7 @@ describe("events routes (prisma mock)", () => {
   });
 
   it("PUT /events/:id/cancel queda en la auditoría", async () => {
-    prismaMock.event.findUnique.mockResolvedValue({ userId: "u1", assignedUserId: null, status: "SCHEDULED", description: "" });
+    prismaMock.event.findUnique.mockResolvedValue({ userId: "u1", assignedUserId: null, status: "SCHEDULED", description: "", startDate: futureEventStart, startTime: futureEventStart });
     prismaMock.event.update.mockResolvedValue({ id: "e1", title: "Matemática", status: "CANCELLED" });
     const tok = editorTok();
     await request(app()).put("/events/e1/cancel").set("Authorization", `Bearer ${tok}`).send({ reason: "Paro" });
@@ -1345,7 +1346,7 @@ describe("events routes (prisma mock)", () => {
         data: expect.objectContaining({
           action: "EVENT_CANCELLED",
           entityId: "e1",
-          metadata: { title: "Matemática", reason: "Paro" },
+          metadata: { title: "Matemática", reason: "Paro", removal: { mode: "CANCEL", endsOn: null, pastOccurrences: 0 } },
         }),
       }),
     );
@@ -1739,6 +1740,160 @@ describe("events routes (prisma mock)", () => {
       const res = await request(app()).get(`/events/gradebook-owner?${q}`).set("Authorization", `Bearer ${admin()}`);
       expect(res.status).toBe(500);
       expect(res.body).toEqual({ message: "Error interno del servidor" });
+    });
+  });
+
+  describe("cancelar o eliminar una serie que ya tuvo clases", () => {
+    const admin = () => signAccessToken({ sub: "a", email: "a@a.com", role: "ADMIN" });
+    /** Los lunes de 10 a 11 desde enero de 2026, sin fin: hoy (jueves 17/12) ya tuvo clases. */
+    const runningSeries = {
+      id: "ev-s",
+      title: "Matemática 3°A",
+      status: "SCHEDULED",
+      description: "Aula 4",
+      type: "CLASE",
+      userId: "a",
+      assignedUserId: "t1",
+      schoolYearId: "sy-2026",
+      courseOfferingId: "off-1",
+      orientationId: null,
+      courseOrientationId: null,
+      subjectId: "sub-1",
+      location: null,
+      endDate: null,
+      isRecurring: true,
+      recurrenceType: "WEEKLY",
+      daysOfWeek: [1],
+      startDate: new Date("2026-01-05T13:00:00.000Z"),
+      startTime: new Date("2026-01-05T13:00:00.000Z"),
+      endTime: new Date("2026-01-05T14:00:00.000Z"),
+      recurrenceEnd: null,
+      effectiveFrom: null,
+      effectiveUntil: null,
+      supersededById: null,
+      revisionOf: null,
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-17T18:00:00.000Z"));
+      prismaMock.event.findUnique.mockResolvedValue(runningSeries);
+      prismaMock.event.create.mockResolvedValue({ id: "ev-s-future" });
+      prismaMock.event.update.mockResolvedValue({});
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("Cancelar la corta hoy: no la marca cancelada y lo que viene pasa a una versión cancelada", async () => {
+      prismaMock.event.updateMany.mockResolvedValueOnce({ count: 1 });
+      const res = await request(app()).put("/events/ev-s/cancel").set("Authorization", `Bearer ${admin()}`).send({ reason: "Renuncia" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.removal).toMatchObject({ mode: "END", endsOn: "2026-12-17", futureVersionId: "ev-s-future" });
+      // Ninguna escritura deja la serie cancelada entera.
+      for (const [args] of prismaMock.event.update.mock.calls) {
+        expect(args.where.id === "ev-s" && args.data.status === "CANCELLED").toBe(false);
+      }
+      expect(prismaMock.event.updateMany).toHaveBeenCalledWith({
+        where: { id: "ev-s", supersededById: null, status: { not: "CANCELLED" } },
+        data: { recurrenceEnd: new Date("2026-12-18T02:59:59.999Z") },
+      });
+      expect(prismaMock.event.create.mock.calls[0][0].data).toMatchObject({
+        status: "CANCELLED",
+        description: "Aula 4\n\nCancelado: Renuncia",
+        revisionOf: "ev-s",
+        effectiveFrom: new Date("2026-12-18T03:00:00.000Z"),
+      });
+      const actions = prismaMock.auditLog.create.mock.calls.map((call: any[]) => call[0].data);
+      expect(actions).toContainEqual(
+        expect.objectContaining({
+          action: "EVENT_CANCELLED",
+          metadata: expect.objectContaining({ removal: expect.objectContaining({ mode: "END", endsOn: "2026-12-17" }) }),
+        }),
+      );
+    });
+
+    it("Eliminar tampoco se lleva lo pasado", async () => {
+      prismaMock.event.updateMany.mockResolvedValueOnce({ count: 1 });
+      const res = await request(app()).delete("/events/ev-s").set("Authorization", `Bearer ${admin()}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ softDeleted: true, removal: { mode: "END", endsOn: "2026-12-17" } });
+      expect(res.body.message).toMatch(/termina el 17\/12\/2026/);
+      expect(prismaMock.event.create.mock.calls[0][0].data.description).toContain("[Eliminado logicamente]");
+      for (const [args] of prismaMock.event.update.mock.calls) {
+        expect(args.where.id === "ev-s" && args.data.status === "CANCELLED").toBe(false);
+      }
+    });
+
+    it("si otra persona la cambió en el medio, 409 y no se crea nada", async () => {
+      prismaMock.event.updateMany.mockResolvedValueOnce({ count: 0 });
+      const res = await request(app()).put("/events/ev-s/cancel").set("Authorization", `Bearer ${admin()}`).send({});
+      expect(res.status).toBe(409);
+      expect(prismaMock.event.create).not.toHaveBeenCalled();
+    });
+
+    it("una serie que ya terminó se cancela entera, como antes", async () => {
+      prismaMock.event.findUnique.mockResolvedValue({ ...runningSeries, recurrenceEnd: new Date("2026-07-01T02:59:59.999Z") });
+      prismaMock.event.update.mockResolvedValue({ id: "ev-s", title: "Matemática 3°A", status: "CANCELLED" });
+      const res = await request(app()).put("/events/ev-s/cancel").set("Authorization", `Bearer ${admin()}`).send({});
+      expect(res.status).toBe(200);
+      expect(res.body.removal).toMatchObject({ mode: "CANCEL_PAST" });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "ev-s" }, data: expect.objectContaining({ status: "CANCELLED" }) }),
+      );
+      expect(prismaMock.event.create).not.toHaveBeenCalled();
+    });
+
+    it("la edición no la pasa a cancelada por atrás", async () => {
+      const res = await request(app()).put("/events/ev-s").set("Authorization", `Bearer ${admin()}`).send({ status: "CANCELLED" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("USE_CANCEL");
+      expect(prismaMock.event.update).not.toHaveBeenCalled();
+    });
+
+    it("editar una actividad ya cancelada sin tocar el estado sigue andando", async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...runningSeries,
+        status: "CANCELLED",
+        subjectId: null,
+        courseOfferingId: null,
+        courseOffering: null,
+        _count: { attendances: 0 },
+      });
+      prismaMock.event.update.mockResolvedValue({ id: "ev-s", title: "Matemática", status: "CANCELLED", user: {}, assignedUser: null });
+      const res = await request(app()).put("/events/ev-s").set("Authorization", `Bearer ${admin()}`).send({ title: "Matemática", status: "CANCELLED" });
+      expect(res.status).toBe(200);
+    });
+
+    describe("GET /events/removal-preview", () => {
+      it("dice qué pasa con cada una antes de confirmar", async () => {
+        prismaMock.event.findMany.mockResolvedValueOnce([runningSeries]).mockResolvedValueOnce([]);
+        prismaMock.substitution.findMany.mockResolvedValueOnce([{ eventId: "ev-s", date: new Date("2026-12-21T03:00:00.000Z") }]);
+        const res = await request(app()).get("/events/removal-preview?ids=ev-s,ev-s").set("Authorization", `Bearer ${admin()}`);
+        expect(res.status).toBe(200);
+        expect(res.body.items).toEqual([
+          expect.objectContaining({ id: "ev-s", mode: "END", endsOn: "2026-12-17", futureSubstitutions: 1, isRecurring: true }),
+        ]);
+        expect(prismaMock.event.findMany.mock.calls[0][0].where).toEqual({ id: { in: ["ev-s"] } });
+      });
+
+      it("a quien ve sólo lo suyo no le cuenta lo ajeno", async () => {
+        prismaMock.event.findMany.mockResolvedValueOnce([]);
+        const tok = signAccessToken({ sub: "t1", email: "t@t.com", role: "TEACHER" });
+        const res = await request(app()).get("/events/removal-preview?ids=ev-s").set("Authorization", `Bearer ${tok}`);
+        expect(res.status).toBe(200);
+        expect(prismaMock.event.findMany.mock.calls[0][0].where).toEqual({
+          id: { in: ["ev-s"] },
+          OR: [{ userId: "t1" }, { assignedUserId: "t1" }],
+        });
+      });
+
+      it("400 sin actividades", async () => {
+        const res = await request(app()).get("/events/removal-preview").set("Authorization", `Bearer ${admin()}`);
+        expect(res.status).toBe(400);
+      });
     });
   });
 });

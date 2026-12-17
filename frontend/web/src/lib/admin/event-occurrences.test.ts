@@ -44,6 +44,30 @@ describe('eventOccursOnYmd', () => {
   })
 })
 
+describe('versiones de una serie (vigencia)', () => {
+  // Editada (o cancelada) el 18/12: la vieja llega hasta el 17 y la nueva arranca el 18, con el
+  // mismo inicio. Cada día lo da una sola.
+  const oldVersion: OccurrenceEvent = { ...dailyEvent, id: 'v1', effectiveUntil: '2026-12-17T03:00:00.000Z' }
+  const newVersion: OccurrenceEvent = {
+    ...dailyEvent,
+    id: 'v2',
+    status: 'CANCELLED',
+    effectiveFrom: '2026-12-18T03:00:00.000Z',
+  }
+
+  it('cada versión ocurre sólo en su vigencia, los dos extremos incluidos', () => {
+    expect(eventOccursOnYmd(oldVersion, '2026-12-17')).toBe(true)
+    expect(eventOccursOnYmd(oldVersion, '2026-12-18')).toBe(false)
+    expect(eventOccursOnYmd(newVersion, '2026-12-17')).toBe(false)
+    expect(eventOccursOnYmd(newVersion, '2026-12-18')).toBe(true)
+  })
+
+  it('un día pasado no sale repetido ni como cancelado', () => {
+    const occ = getOccurrencesForYmd([oldVersion, newVersion], '2026-06-15')
+    expect(occ.map((o) => [o.event.id, o.status])).toEqual([['v1', 'SCHEDULED']])
+  })
+})
+
 describe('addDaysToYmd', () => {
   it('suma y resta días respetando el cambio de mes', () => {
     expect(addDaysToYmd('2026-06-30', 1)).toBe('2026-07-01')

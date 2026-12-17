@@ -35,6 +35,7 @@ import { findNonWorkingDayForDate } from '../services/non-working-days.js';
 import { conflictKindBetween, findEventOverlapConflict, type EventSchedule } from '../services/events/event-overlap.js';
 import { hasUpcomingWeeklyOccurrence, isEventStartInPast, isMovingEventStartToPast, splitEventDefinitionForEdit, todayUruguayYmd, ymdInUruguay } from '../services/events/event-versioning.js';
 import { resolveOccurrenceInstant } from '../services/events/occurrence-instant.js';
+import { endSeries, loadRemovalPlan, previewRemovals, removalSelect, SeriesChangedError, type EndSeriesResult, type RemovalPlan } from '../services/events/series-removal.js';
 import { findGradeBookOwner } from '../services/gradebook/scope-owner.js';
 
 const r = Router();
@@ -1301,6 +1302,34 @@ r.delete('/purge-all', authGuard, requirePermission('events.delete', 'all'), req
   }
 })
 
+/**
+ * Qué pasa al cancelar o eliminar cada actividad, antes de hacerlo: la Agenda lo dice en la
+ * confirmación (`services/events/series-removal.ts`). `ids` separados por coma.
+ */
+r.get('/removal-preview', authGuard, requirePermission('events.read'), async (req, res) => {
+  try {
+    const user = req.user;
+    if (!user) return res.status(401).json({ message: 'No autorizado' });
+    const raw = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const ids = [...new Set(raw.split(',').map((id) => id.trim()).filter((id) => id.length > 0 && id.length <= 64))];
+    if (ids.length === 0 || ids.length > 200) {
+      return res.status(400).json({ message: 'Indicá entre 1 y 200 actividades' });
+    }
+    const scope = await userPermissionScope(user.sub, 'events.read', user.role);
+    const rows = await prisma.event.findMany({
+      where: {
+        id: { in: ids },
+        ...(scope === 'all' ? {} : { OR: [{ userId: user.sub }, { assignedUserId: user.sub }] }),
+      },
+      select: removalSelect,
+    });
+    res.json({ items: await previewRemovals(prisma, rows) });
+  } catch (error) {
+    console.error('Error calculando qué se cancela:', error);
+    res.status(500).json({ message: 'Error interno del servidor' });
+  }
+});
+
 // Obtener evento por ID
 r.get('/:id', authGuard, requirePermission('events.read'), async (req, res) => {
   try {
@@ -1402,6 +1431,16 @@ r.put('/:id', authGuard, requirePermission('events.update'), async (req, res) =>
     const eventUpdateScope = await userPermissionScope(user.sub, 'events.update', user.role)
     if (eventUpdateScope !== 'all' && existingEvent.userId !== user.sub && existingEvent.assignedUserId !== user.sub) {
       return res.status(403).json({ message: 'No tienes permisos para editar este evento' });
+    }
+
+    // Cancelar es «Cancelar» (`PUT /:id/cancel`), donde una serie que ya tuvo clases conserva lo
+    // pasado. Desde la edición el estado pasaba a cancelado entero y se llevaba la asistencia de
+    // las clases que ya se dieron.
+    if (parsed.data.status === 'CANCELLED' && existingEvent.status !== 'CANCELLED') {
+      return res.status(400).json({
+        code: 'USE_CANCEL',
+        message: 'Para cancelar una actividad usá «Cancelar»: ahí se ve qué pasa con las clases que ya se dieron.',
+      });
     }
 
     const updateData: any = { ...parsed.data };
@@ -1794,20 +1833,29 @@ r.put('/:id', authGuard, requirePermission('events.update'), async (req, res) =>
   }
 });
 
-// Cancelar evento
+/** "17/12/2026" de un YYYY-MM-DD, para los mensajes. */
+function ymdToDisplay(ymd: string): string {
+  const [y, m, d] = ymd.split('-')
+  return `${d}/${m}/${y}`
+}
+
+/** Lo que pasó al cancelar o eliminar, para la pantalla y la auditoría. */
+function removalSummary(plan: RemovalPlan, ended: EndSeriesResult | null) {
+  return { ...plan, ...(ended ?? {}) }
+}
+
+// Cancelar evento. Una serie que ya tuvo clases termina y lo que viene queda en una versión
+// cancelada (`endSeries`): lo pasado sigue en la asistencia del personal y en la liquidación.
 r.put('/:id/cancel', authGuard, requirePermission('events.cancel'), async (req, res) => {
   try {
     const { id } = req.params;
     const user = req.user;
     if (!user) return res.status(401).json({ message: 'No autorizado' });
 
-    const { reason } = req.body;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
 
     // Verificar que el evento existe y el usuario tiene permisos
-    const existingEvent = await (prisma.event as any).findUnique({
-      where: { id },
-      select: { userId: true, assignedUserId: true, status: true, description: true }
-    });
+    const existingEvent = await (prisma.event as any).findUnique({ where: { id }, select: removalSelect });
 
     if (!existingEvent) {
       return res.status(404).json({ message: 'Evento no encontrado' });
@@ -1822,24 +1870,30 @@ r.put('/:id/cancel', authGuard, requirePermission('events.cancel'), async (req, 
       return res.status(403).json({ message: 'No tienes permisos para cancelar este evento' });
     }
 
-    const event = await (prisma.event as any).update({
-      where: { id },
-      data: { 
-        status: 'CANCELLED',
-        description: reason ? `${existingEvent.description || ''}\n\nCancelado: ${reason}`.trim() : existingEvent.description
-      },
-      include: {
-        user: {
-          select: { id: true, name: true, email: true, ...selectOrgRoleCode }
+    const include = {
+      user: { select: { id: true, name: true, email: true, ...selectOrgRoleCode } },
+      assignedUser: { select: { id: true, name: true, email: true, ...selectOrgRoleCode } },
+      courseOffering: eventCourseOfferingInclude,
+      orientation: eventOrientationInclude,
+      subject: eventSubjectInclude,
+    };
+
+    const plan = await loadRemovalPlan(prisma, existingEvent);
+    let ended: EndSeriesResult | null = null;
+    let event: any;
+    if (plan.mode === 'END') {
+      ended = await endSeries(prisma, id, plan, { note: reason ? `Cancelado: ${reason}` : null });
+      event = await (prisma.event as any).findUnique({ where: { id }, include });
+    } else {
+      event = await (prisma.event as any).update({
+        where: { id },
+        data: {
+          status: 'CANCELLED',
+          description: reason ? `${existingEvent.description || ''}\n\nCancelado: ${reason}`.trim() : existingEvent.description
         },
-        assignedUser: {
-          select: { id: true, name: true, email: true, ...selectOrgRoleCode }
-        },
-            courseOffering: eventCourseOfferingInclude,
-            orientation: eventOrientationInclude,
-            subject: eventSubjectInclude,
-      }
-    });
+        include,
+      });
+    }
 
     recordAuditEvent({
       action: AuditAction.EVENT_CANCELLED,
@@ -1847,30 +1901,51 @@ r.put('/:id/cancel', authGuard, requirePermission('events.cancel'), async (req, 
       req,
       entityType: 'Event',
       entityId: id,
-      metadata: { title: event.title, reason: reason || null },
+      metadata: { title: event?.title ?? existingEvent.title, reason: reason || null, removal: removalSummary(plan, ended) },
     })
 
-    res.json(mapNestedEventUsers(event as unknown as Record<string, unknown>));
+    res.json({
+      ...mapNestedEventUsers((event ?? { id }) as unknown as Record<string, unknown>),
+      removal: removalSummary(plan, ended),
+    });
   } catch (error) {
+    if (error instanceof SeriesChangedError) return res.status(409).json({ message: error.message });
     console.error('Error cancelando evento:', error);
     res.status(500).json({ message: 'Error interno del servidor' });
   }
 });
 
-// Eliminación lógica de evento (solo ADMIN): conserva asistencias e historial.
+// Eliminación lógica de evento (solo ADMIN): conserva asistencias e historial. Una serie que ya
+// tuvo clases no se cancela entera: termina, como al cancelarla.
 r.delete('/:id', authGuard, requirePermission('events.delete', 'all'), async (req, res) => {
   try {
     const { id } = req.params;
     const user = req.user;
     if (!user) return res.status(401).json({ message: 'No autorizado' });
 
-    const existingEvent = await (prisma.event as any).findUnique({
-      where: { id },
-      select: { id: true, title: true, status: true, description: true },
-    });
+    const existingEvent = await (prisma.event as any).findUnique({ where: { id }, select: removalSelect });
     if (!existingEvent) return res.status(404).json({ message: 'Evento no encontrado' });
 
     const marker = '[Eliminado logicamente]';
+    const plan: RemovalPlan | null = existingEvent.status === 'CANCELLED' ? null : await loadRemovalPlan(prisma, existingEvent);
+
+    if (plan?.mode === 'END') {
+      const ended = await endSeries(prisma, id, plan, { note: marker });
+      recordAuditEvent({
+        action: AuditAction.EVENT_DELETED,
+        actorUserId: user.sub,
+        req,
+        entityType: 'Event',
+        entityId: id,
+        metadata: { title: existingEvent.title, softDeleted: true, removal: removalSummary(plan, ended) },
+      });
+      return res.json({
+        message: `La serie termina el ${ymdToDisplay(plan.endsOn as string)}: lo que ya pasó queda.`,
+        softDeleted: true,
+        removal: removalSummary(plan, ended),
+      });
+    }
+
     const description = existingEvent.description?.includes(marker)
       ? existingEvent.description
       : `${existingEvent.description || ''}\n\n${marker}`.trim();
@@ -1891,11 +1966,13 @@ r.delete('/:id', authGuard, requirePermission('events.delete', 'all'), async (re
       metadata: {
         title: existingEvent.title,
         softDeleted: true,
+        ...(plan ? { removal: removalSummary(plan, null) } : {}),
       },
     });
 
-    res.json({ message: 'Evento eliminado correctamente', softDeleted: true });
+    res.json({ message: 'Evento eliminado correctamente', softDeleted: true, removal: plan ? removalSummary(plan, null) : null });
   } catch (error: any) {
+    if (error instanceof SeriesChangedError) return res.status(409).json({ message: error.message });
     console.error('Error eliminando evento:', error);
     res.status(500).json({ message: 'Error interno del servidor' });
   }
