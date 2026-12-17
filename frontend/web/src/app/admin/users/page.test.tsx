@@ -31,19 +31,28 @@ const row = {
   isActive: true,
 }
 
-function openActions() {
-  fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Más acciones de Ana L' }))
-  return within(screen.getByRole('dialog', { name: 'Acciones de Ana L' }))
+function openActions(name = 'Ana L') {
+  fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: `Más acciones de ${name}` }))
+  return within(screen.getByRole('dialog', { name: `Acciones de ${name}` }))
+}
+
+/** La confirmación es un diálogo de la app (ya no `confirm()` ni `prompt()` del navegador). */
+async function confirmDialog(title: RegExp | string) {
+  return within(await screen.findByRole('dialog', { name: title }))
 }
 
 describe('AdminUsersPage', () => {
   beforeEach(() => {
     mockedApi.mockReset()
     vi.stubGlobal('confirm', vi.fn(() => true))
+    vi.stubGlobal('prompt', vi.fn(() => null))
     vi.stubGlobal('alert', vi.fn())
   })
 
   afterEach(() => {
+    // Ninguna acción de la pantalla vuelve a los cuadros del navegador.
+    expect(globalThis.confirm).not.toHaveBeenCalled()
+    expect(globalThis.prompt).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
 
@@ -151,13 +160,16 @@ describe('AdminUsersPage', () => {
     fireEvent.change(screen.getByDisplayValue('user1'), { target: { value: 'newname' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
 
+    // Antes de guardar, el diálogo dice qué cambia; recién al confirmar se manda.
+    const dialog = await confirmDialog('¿Guardar los cambios de Ana L?')
+    expect(mockedApi).not.toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.any(Object))
+    fireEvent.click(dialog.getByRole('button', { name: 'Guardar cambios' }))
+
     await waitFor(() => expect(mockedApi).toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.any(Object)))
   })
 
   it('rechaza una solicitud pendiente con motivo y avisa que se mandó el correo', async () => {
     const pendingRow = { ...row, isApproved: false }
-    const promptMock = vi.fn((_message: string): string | null => '  No trabaja en el liceo  ')
-    vi.stubGlobal('prompt', promptMock)
     mockedApi
       .mockResolvedValueOnce(orgRoles)
       .mockResolvedValueOnce({ total: 1, page: 1, pageSize: 20, data: [pendingRow] })
@@ -169,20 +181,24 @@ describe('AdminUsersPage', () => {
 
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Rechazar solicitud' }))
 
+    const dialog = await confirmDialog('¿Rechazar la solicitud de Ana L?')
+    expect(dialog.getByText(/Le va a llegar un correo/)).toBeInTheDocument()
+    expect(dialog.getByText('Se incluye en el correo que le llega.')).toBeInTheDocument()
+    fireEvent.change(dialog.getByLabelText('Motivo (opcional)'), { target: { value: '  No trabaja en el liceo  ' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Rechazar' }))
+
     await waitFor(() =>
       expect(mockedApi).toHaveBeenCalledWith(`/admin/users/${row.id}/reject`, {
         method: 'POST',
         body: JSON.stringify({ reason: 'No trabaja en el liceo' }),
       }),
     )
-    expect(promptMock.mock.calls[0][0]).toMatch(/Le va a llegar un correo/)
     expect(await screen.findByText(/Se le avisó por correo/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: /Rechazar la solicitud/ })).toBeNull()
   })
 
   it('al rechazar sin correo verificado lo aclara y cancelar no hace nada', async () => {
     const unverified = { ...row, isApproved: false, emailVerifiedAt: null }
-    const promptMock = vi.fn((_message: string): string | null => null)
-    vi.stubGlobal('prompt', promptMock)
     mockedApi
       .mockResolvedValueOnce(orgRoles)
       .mockResolvedValueOnce({ total: 1, page: 1, pageSize: 20, data: [unverified] })
@@ -192,7 +208,12 @@ describe('AdminUsersPage', () => {
 
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Rechazar solicitud' }))
 
-    expect(promptMock.mock.calls[0][0]).toMatch(/No se le manda correo/)
+    const dialog = await confirmDialog('¿Rechazar la solicitud de Ana L?')
+    expect(dialog.getByText(/No se le manda correo/)).toBeInTheDocument()
+    expect(dialog.queryByText('Se incluye en el correo que le llega.')).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancelar' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Rechazar la solicitud/ })).toBeNull())
     expect(mockedApi).not.toHaveBeenCalledWith(`/admin/users/${row.id}/reject`, expect.any(Object))
   })
 
@@ -211,13 +232,15 @@ describe('AdminUsersPage', () => {
       if (url.startsWith('/admin/users')) return { total: 1, page: 1, pageSize: 20, data: [row] } as never
       return orgRoles as never
     })
-    vi.stubGlobal('confirm', vi.fn(() => false))
     render(<AdminUsersPage />)
     await screen.findAllByText('user1')
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Editar usuario' }))
     fireEvent.change(document.getElementById('edit-user-estado-cuenta')!, { target: { value: 'false' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('• 1 clase o jornada semanal: termina hoy')))
+    const dialog = await confirmDialog('¿Dar de baja a Ana L?')
+    expect(dialog.getByText(/1 clase o jornada semanal: termina hoy/)).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancelar' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '¿Dar de baja a Ana L?' })).toBeNull())
     expect(mockedApi).not.toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.objectContaining({ method: 'PUT' }))
   })
 
@@ -274,7 +297,9 @@ describe('AdminUsersPage', () => {
     await screen.findAllByText('user1')
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Editar usuario' }))
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    fireEvent.click((await confirmDialog('¿Guardar los cambios de Ana L?')).getByRole('button', { name: 'Guardar cambios' }))
 
+    // El error queda en la ficha, que sigue abierta.
     expect(await screen.findByText(/registrados/i)).toBeInTheDocument()
   })
 
@@ -289,6 +314,7 @@ describe('AdminUsersPage', () => {
     await screen.findAllByText('user1')
 
     fireEvent.click(openActions().getByRole('button', { name: 'Bloquear 15 min' }))
+    fireEvent.click((await confirmDialog('¿Bloquear a Ana L 15 minutos?')).getByRole('button', { name: 'Bloquear' }))
     await waitFor(() => expect(mockedApi).toHaveBeenCalledWith(expect.stringContaining('/lock'), expect.any(Object)))
   })
 
@@ -303,6 +329,7 @@ describe('AdminUsersPage', () => {
     await screen.findAllByText('user1')
 
     fireEvent.click(openActions().getByRole('button', { name: 'Volver a pendiente' }))
+    fireEvent.click((await confirmDialog('¿Pasar a Ana L a pendiente?')).getByRole('button', { name: 'Pasar a pendiente' }))
 
     await waitFor(() =>
       expect(mockedApi).toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.objectContaining({ method: 'PUT' })),
@@ -355,8 +382,11 @@ describe('AdminUsersPage', () => {
     await screen.findAllByText('user1')
 
     fireEvent.click(openActions().getByRole('button', { name: 'Restablecer contraseña' }))
+    const dialog = await confirmDialog('Restablecer contraseña')
+    expect(dialog.getByText('¿Enviar el correo de restablecimiento de contraseña a e@test.com?')).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Enviar correo' }))
 
-    expect(await screen.findByText(/correo de restablecimiento/i)).toBeInTheDocument()
+    expect(await screen.findByText('Se envió el correo de restablecimiento.')).toBeInTheDocument()
   })
 
   it('renderiza las tarjetas mobile además de la tabla', async () => {
@@ -449,7 +479,9 @@ describe('AdminUsersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pendientes' }))
     await screen.findAllByText('user1')
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: 'Aprobar' }))
-    expect(confirm).toHaveBeenCalledWith('¿Aprobar a Ana L como Docente? Le va a llegar un correo avisándole.')
+    const dialog = await confirmDialog('Aprobar solicitud')
+    expect(dialog.getByText('¿Aprobar a Ana L como Docente? Le va a llegar un correo avisándole.')).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Aprobar' }))
     await waitFor(() => expect(screen.queryAllByText('user1')).toHaveLength(0))
     expect(mockedApi).toHaveBeenCalledWith('/admin/users/u1', { method: 'PUT', body: JSON.stringify({ isApproved: true }) })
     expect(mockedApi).toHaveBeenLastCalledWith('/admin/users?page=1&pageSize=20&approved=false')
@@ -483,39 +515,110 @@ describe('AdminUsersPage', () => {
       if (url.startsWith('/admin/users')) return { total: 1, page: 1, pageSize: 20, data: [row] } as never
       return orgRoles as never
     })
-    vi.stubGlobal('confirm', vi.fn(() => true))
     render(<AdminUsersPage />)
     await screen.findAllByText('user1')
     fireEvent.click(openActions().getByRole('button', { name: 'Dar de baja' }))
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('• 2 clases o jornadas semanales: terminan hoy')))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('• 1 suplencia prevista'))
+    const dialog = await confirmDialog('¿Dar de baja a Ana L?')
+    expect(dialog.getByText(/2 clases o jornadas semanales: terminan hoy/)).toBeInTheDocument()
+    expect(dialog.getByText(/1 suplencia prevista/)).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Dar de baja' }))
     expect(await screen.findByText(/fue dado de baja \(2 actividades canceladas, 1 suplencia borrada, huella desactivada\)/)).toBeInTheDocument()
   })
 
-  it('mantiene la confirmación de baja y limita la eliminación a cuentas dadas de baja', async () => {
+  it('la baja se confirma en el diálogo, y a una cuenta de baja no se la borra: sólo se la da de alta', async () => {
     mockedApi.mockResolvedValueOnce(orgRoles).mockResolvedValue({ total: 1, page: 1, pageSize: 20, data: [row] })
-    vi.stubGlobal('confirm', vi.fn(() => false))
     const view = render(<AdminUsersPage />)
     await screen.findAllByText('user1')
     fireEvent.click(openActions().getByRole('button', { name: 'Dar de baja' }))
     // Antes de confirmar consulta qué se cancelaría; si no confirma, no cambia nada.
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Se conserva todo lo que ya pasó')))
+    const dialog = await confirmDialog('¿Dar de baja a Ana L?')
+    expect(dialog.getByText(/Se conserva todo lo que ya pasó/)).toBeInTheDocument()
     expect(mockedApi).toHaveBeenCalledWith(`/admin/users/${row.id}/deactivation-impact`)
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancelar' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(mockedApi).not.toHaveBeenCalledWith(`/admin/users/${row.id}`, expect.objectContaining({ method: 'PUT' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
     view.unmount()
 
     mockedApi.mockReset()
     mockedApi.mockResolvedValueOnce(orgRoles).mockResolvedValueOnce({ total: 1, page: 1, pageSize: 20, data: [{ ...row, isActive: false }] }).mockResolvedValueOnce({}).mockResolvedValueOnce({ total: 0, data: [] })
-    vi.stubGlobal('confirm', vi.fn(() => true))
     render(<AdminUsersPage />)
     await screen.findAllByText('user1')
     expect(within(screen.getByRole('table')).getByText('De baja')).toBeInTheDocument()
-    fireEvent.click(openActions().getByRole('button', { name: 'Eliminar definitivamente' }))
-    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/admin/users/u1', { method: 'DELETE' }))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Esta acción no se puede deshacer'))
+    const actions = openActions()
+    expect(actions.queryByRole('button', { name: /Eliminar/ })).toBeNull()
+    fireEvent.click(actions.getByRole('button', { name: 'Dar de alta' }))
+    fireEvent.click((await confirmDialog('¿Dar de alta a Ana L?')).getByRole('button', { name: 'Dar de alta' }))
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/admin/users/u1', { method: 'PUT', body: JSON.stringify({ isActive: true }) }))
+    expect(mockedApi).not.toHaveBeenCalledWith('/admin/users/u1', { method: 'DELETE' })
   })
 
+  describe('las bajas que sólo da Administración', () => {
+    const secretaria = { ...row, id: 'sec', email: 'sec@test.com', username: 'sec', role: 'SECRETARIA', firstName: 'Sara', lastName: 'Sec' }
+    const otraSecretaria = { ...row, id: 'sec2', email: 'sec2@test.com', username: 'sec2', role: 'SECRETARIA', firstName: 'Olga', lastName: 'Otra' }
+    const direccion = { ...row, id: 'dir', email: 'dir@test.com', username: 'dir', role: 'DIRECCION', firstName: 'Dora', lastName: 'Dir' }
+    const docente = { ...row, id: 'doc', email: 'doc@test.com', username: 'doc', firstName: 'Tomás', lastName: 'Doc' }
+    const withPermissions = (id: string, role: string, extra: string[] = []) => ({
+      me: {
+        id,
+        role,
+        permissions: ['users.read', 'users.update', 'users.security', ...extra].map((permission) => ({ id: permission, scope: 'all' as const })),
+      },
+      loading: false,
+      error: false,
+      refresh: vi.fn(),
+    })
+
+    beforeEach(() => {
+      mockedApi.mockImplementation(async (url: string) =>
+        url.startsWith('/admin/users') ? ({ total: 4, page: 1, pageSize: 20, data: [secretaria, otraSecretaria, direccion, docente] } as never) : (orgRoles as never),
+      )
+    })
+
+    it('Secretaría no se da de baja a sí misma, ni a otra Secretaría ni a Dirección; a un docente sí', async () => {
+      vi.mocked(useOptionalAuth).mockReturnValue(withPermissions('sec', 'SECRETARIA') as never)
+      render(<AdminUsersPage />)
+      await screen.findAllByText('Sara Sec')
+
+      for (const name of ['Sara Sec', 'Olga Otra', 'Dora Dir']) {
+        const actions = openActions(name)
+        expect(actions.queryByRole('button', { name: 'Dar de baja' }), name).toBeNull()
+        expect(actions.queryByRole('button', { name: 'Volver a pendiente' }), name).toBeNull()
+        // Lo demás sigue: restablecer la contraseña no saca a nadie.
+        expect(actions.getByRole('button', { name: 'Restablecer contraseña' })).toBeInTheDocument()
+        fireEvent.keyDown(document, { key: 'Escape' })
+      }
+      const teacher = openActions('Tomás Doc')
+      expect(teacher.getByRole('button', { name: 'Dar de baja' })).toBeInTheDocument()
+      expect(teacher.getByRole('button', { name: 'Volver a pendiente' })).toBeInTheDocument()
+    })
+
+    it('en la ficha de Dirección, Secretaría no cambia perfil, aprobación ni estado, y se le dice por qué', async () => {
+      vi.mocked(useOptionalAuth).mockReturnValue(withPermissions('sec', 'SECRETARIA') as never)
+      render(<AdminUsersPage />)
+      await screen.findAllByText('Dora Dir')
+      const dirRow = within(screen.getByRole('table')).getAllByRole('row').find((r) => r.textContent?.includes('Dora Dir'))!
+      fireEvent.click(within(dirRow).getByRole('button', { name: 'Editar usuario' }))
+
+      expect(await screen.findByRole('heading', { name: 'Editar usuario' })).toBeInTheDocument()
+      expect(document.getElementById('edit-user-rol')).toBeDisabled()
+      expect(document.getElementById('edit-user-aprobacion')).toBeDisabled()
+      expect(document.getElementById('edit-user-estado-cuenta')).toBeDisabled()
+      expect(screen.getByText(/las da de baja, las pasa a pendiente o les cambia el perfil sólo Administración/)).toBeInTheDocument()
+      // El nombre sí se edita.
+      expect(document.getElementById('edit-user-nombre')).not.toBeDisabled()
+    })
+
+    it('Administración sí da de baja a una Secretaría, pero no se da de baja a sí misma', async () => {
+      vi.mocked(useOptionalAuth).mockReturnValue(withPermissions('sec2', 'ADMIN', ['profiles.manage']) as never)
+      render(<AdminUsersPage />)
+      await screen.findAllByText('Sara Sec')
+
+      expect(openActions('Sara Sec').getByRole('button', { name: 'Dar de baja' })).toBeInTheDocument()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      // Simulando que la cuenta en sesión es una de la lista: la propia nunca ofrece la baja.
+      expect(openActions('Olga Otra').queryByRole('button', { name: 'Dar de baja' })).toBeNull()
+    })
+  })
 })
 
 it('un perfil que solo consulta usuarios no ve acciones de gestión o seguridad', async () => {

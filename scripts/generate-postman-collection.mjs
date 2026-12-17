@@ -301,7 +301,6 @@ folders.push(
       R('Forzar reset de contraseña', 'POST', `/admin/users/${UUID}/password/reset`, {
         desc: 'Manda el mail de reset de Keycloak e invalida las sesiones BFF activas.',
       }),
-      R('Eliminar usuario', 'DELETE', `/admin/users/${UUID}`),
     ],
   ),
 )
