@@ -68,6 +68,16 @@ describe('removalDialogCopy: cancelar una', () => {
     expect(single.message).toMatch(/^Ya pasó: sale de la asistencia del personal y de la liquidación, como si no se hubiera dado\./)
   })
 
+  it('si otra persona ya la canceló, no ofrece cancelarla de nuevo', () => {
+    const copy = removalDialogCopy('cancel', [item({ alreadyCancelled: true, mode: 'CANCEL', endsOn: null })], today)
+    expect(copy).toEqual({
+      title: '«Matemática 3°A» ya está cancelada',
+      message: 'No hay nada que cancelar. «Reactivar» la devuelve.',
+      confirmLabel: 'Cerrar',
+      tone: 'default',
+    })
+  })
+
   it('si ya no está, lo dice', () => {
     expect(removalDialogCopy('cancel', [], today, 1).message).toBe('Esta actividad ya no está en la agenda.')
   })

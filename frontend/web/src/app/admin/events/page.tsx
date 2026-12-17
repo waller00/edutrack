@@ -1384,8 +1384,9 @@ function AdminEventsContent() {
   async function confirmRemoval() {
     if (!removal) return
     const { action, items } = removal
-    if (items.length === 0) {
+    if (items.length === 0 || (action === 'cancel' && items[0].alreadyCancelled)) {
       setRemoval(null)
+      await loadEvents()
       return
     }
     setRemovalPending(true)

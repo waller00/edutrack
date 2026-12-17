@@ -134,6 +134,15 @@ export function removalDialogCopy(
     if (!item) {
       return { title: 'Cancelar actividad', message: 'Esta actividad ya no está en la agenda.', confirmLabel: 'Cerrar', tone: 'default' }
     }
+    if (item.alreadyCancelled) {
+      // La lista estaba vieja: otra persona ya la canceló.
+      return {
+        title: `«${item.title}» ya está cancelada`,
+        message: 'No hay nada que cancelar. «Reactivar» la devuelve.',
+        confirmLabel: 'Cerrar',
+        tone: 'default',
+      }
+    }
     let confirmLabel = 'Cancelar actividad'
     if (item.mode === 'END') confirmLabel = 'Cancelar lo que viene'
     else if (item.mode === 'CANCEL_PAST') confirmLabel = 'Cancelar igual'
