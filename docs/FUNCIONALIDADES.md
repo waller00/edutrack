@@ -158,7 +158,16 @@ En vistas de administración, el **año lectivo activo** filtra listados (asiste
   acceso de Keycloak y las sesiones, y avisa por correo si la dirección estaba verificada. Sólo para
   cuentas sin aprobar y sin actividad (eventos, asistencias, licencias, libretas, suplencias, pases de
   lista ni cuenta Moodle); una cuenta con historia se da de baja.
-- Desactivación, bloqueo, reset de contraseña.
+- **Baja** (`PUT /admin/users/:id` con `isActive: false`): conserva todo lo pasado y cancela lo que
+  viene. **No hay borrado definitivo**: borrar a una persona dejaba sin autor la auditoría, las
+  notas, los visados y las marcas cargadas a mano, y se llevaba sus tipos de evaluación. Nadie se da
+  de baja ni se pasa a pendiente a sí mismo (`OWN_ACCOUNT_STATUS`), y una cuenta aprobada de
+  Secretaría, Dirección o Adscripción la da de baja, la pasa a pendiente o le cambia el perfil sólo
+  Administración (`MANAGEMENT_ACCOUNT_ADMIN_ONLY`); la pantalla no lo ofrece y lo explica en la ficha.
+- Bloqueo por 15 minutos y reset de contraseña.
+- Las confirmaciones (aprobar, rechazar con su motivo, dar de baja o de alta, pasar a pendiente,
+  bloquear, restablecer la contraseña, guardar la ficha) son un diálogo de la app (`ConfirmDialog`),
+  no los cuadros del navegador.
 - Vinculación con datos de contacto y documento.
 - Notificaciones al usuario ante cambios relevantes.
 

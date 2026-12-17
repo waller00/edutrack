@@ -236,9 +236,20 @@ docker compose up -d --build auth  # rebuild solo el backend
 > `/admin/testing`, piden además `profiles.manage`: Secretaría configura el sistema y borra agenda y
 > asistencia, pero vaciar datos de pruebas es sólo de Administración.
 
-> **Un usuario con historial no se borra: se da de baja.** Borrarlo arrastra en cascada su
-> asistencia, sus licencias y los eventos que creó (con ellos, listas de estudiantes y suplencias).
-> `DELETE /admin/users/:id` lo rechaza con `USER_HAS_HISTORY`.
+> **Un usuario nunca se borra: se da de baja.** No hay `DELETE /admin/users/:id` (se sacó el
+> 17/12/2026): aunque no tuviera clases ni marcas, borrar dejaba sin autor la auditoría, las
+> correcciones de notas, los visados, las marcas cargadas a mano y los justificativos (32 relaciones
+> en `SetNull`), y se llevaba en cascada sus tipos de evaluación (las evaluaciones cambiaban de
+> columna), sus incidentes y su vínculo de huella. No volver a agregarlo. Rechazar una solicitud
+> (`POST /admin/users/:id/reject`) sí borra, y sólo cuentas sin aprobar y sin actividad.
+> **Nadie se da de baja ni se pasa a pendiente a sí mismo** (`OWN_ACCOUNT_STATUS`), y **una cuenta
+> aprobada de Secretaría, Dirección o Adscripción la da de baja, la pasa a pendiente o le cambia el
+> perfil sólo Administración** (`MANAGEMENT_ACCOUNT_ADMIN_ONLY`, `identity/account-status-guard.ts`):
+> Secretaría también edita usuarios y entre pares podían dejarse afuera; el perfil va incluido porque
+> pasarla a Docente y darla de baja era la misma baja en dos pasos. Una solicitud pendiente se revisa
+> como siempre. La pantalla de Usuarios no ofrece lo que esto rechaza (`accountLock`,
+> `lib/admin/user-confirmations.ts`), y sus confirmaciones son `ConfirmDialog`, nunca `confirm()` ni
+> `prompt()` del navegador.
 > **Dar de baja conserva lo pasado y cancela lo que viene** (`services/user-deactivation.ts`, al pasar
 > a inactivo en `PUT /admin/users/:id`): sus series terminan hoy, lo que empezaba desde mañana se
 > cancela, sus suplencias futuras se borran (sin dejar falta al titular) y su huella deja de marcar.

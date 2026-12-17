@@ -645,8 +645,8 @@ export async function freeKeycloakUsernameIfOrphan(
 
 /**
  * Borra la cuenta de Keycloak asociada a un email (si existe). Idempotente: si no hay
- * cuenta, no hace nada. Se usa al eliminar definitivamente un usuario para no dejar
- * cuentas huérfanas en el realm (que luego impiden re-registrar ese email).
+ * cuenta, no hace nada. Se usa al rechazar una solicitud de cuenta para no dejar cuentas
+ * huérfanas en el realm (que luego impiden re-registrar ese email). Los usuarios no se borran.
  */
 export async function deleteKeycloakUserByEmail(email: string): Promise<boolean> {
   if (!email) return false;

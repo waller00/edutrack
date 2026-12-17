@@ -28,6 +28,7 @@ import {
 } from '../identity/profile-permissions-repository.js'
 import { attachRoleCode, selectOrgRoleCode } from '../identity/user-role-prisma.js'
 import { normalizeOrgRoleCode, resolveRoleIdByCode, validateOrgRoleCode } from '../identity/org-role-service.js'
+import { accountStatusBlock } from '../identity/account-status-guard.js'
 import { BUILTIN_ORG_ROLE_CODES, RETIRED_ORG_ROLE_CODES } from '../identity/org-role-seed.js'
 import {
   AUDIT_ACTION_LABELS,
@@ -719,6 +720,8 @@ r.put('/users/:id', requirePermission('users.update', 'all'), async (req, res) =
       id: true,
       firstName: true,
       lastName: true,
+      isActive: true,
+      isApproved: true,
       ...selectOrgRoleCode,
     },
   })
@@ -750,6 +753,15 @@ r.put('/users/:id', requirePermission('users.update', 'all'), async (req, res) =
   if (p.role && id === actorId && normalizeOrgRoleCode(p.role) !== targetRoleCode) {
     return res.status(403).json({ message: 'No podés cambiar tu propio perfil. Pedíselo a Administración.', code: 'OWN_ROLE_CHANGE' })
   }
+  // Nadie se da de baja a sí mismo, y las cuentas de Secretaría, Dirección y Adscripción las da de
+  // baja Administración (`identity/account-status-guard.ts`).
+  const statusBlock = await accountStatusBlock({
+    change: p,
+    target: { id: target.id, isActive: target.isActive, isApproved: target.isApproved, roleCode: targetRoleCode },
+    actorId,
+    canManageProfiles: async () => (await userPermissionScope(actorId, 'profiles.manage', actor?.role)) === 'all',
+  })
+  if (statusBlock) return res.status(403).json(statusBlock)
 
   let data: Record<string, unknown>
   try {
@@ -881,78 +893,10 @@ r.get('/users/:id/deactivation-impact', requirePermission('users.update', 'all')
   res.json(await deactivationImpact(target.id))
 })
 
-/** Lo que un borrado definitivo destruiría (por cascada) o rompería (suplencias, FK Restrict). */
-async function userHistoryCounts(userId: string) {
-  const [eventsCreated, attendances, medicalLeaves, substitutions] = await Promise.all([
-    prisma.event.count({ where: { userId } }),
-    prisma.attendance.count({ where: { userId } }),
-    prisma.medicalLeave.count({ where: { userId } }),
-    prisma.substitution.count({
-      where: { OR: [{ originalTeacherUserId: userId }, { substituteUserId: userId }] },
-    }),
-  ])
-  return { eventsCreated, attendances, medicalLeaves, substitutions }
-}
-
-// Eliminar definitivamente un usuario. Solo admin (users.update/all), solo si ya está dado de
-// baja y sin historial, para evitar borrados accidentales. Borra también la cuenta de Keycloak.
-r.delete('/users/:id', requirePermission('users.update', 'all'), async (req, res) => {
-  const id = req.params.id
-  const target = await prisma.user.findUnique({
-    where: { id },
-    select: { id: true, email: true, name: true, isActive: true, ...selectOrgRoleCode },
-  })
-  if (!target) return res.status(404).json({ message: 'Usuario no encontrado' })
-  if ((target.orgRole?.code ?? '') === 'ADMIN') {
-    return res.status(403).json({ message: 'No se puede eliminar al usuario administrador.' })
-  }
-  if (target.isActive) {
-    return res.status(409).json({
-      message: 'Solo se puede eliminar un usuario que esté dado de baja. Dalo de baja primero.',
-    })
-  }
-
-  // Borrar arrastra en cascada su asistencia, sus licencias y los EVENTOS que creó (con ellos, las
-  // listas de estudiantes y las suplencias de esas clases), y antes se borraban a mano sus
-  // suplencias. Con historial no se borra: queda dado de baja, que ya le quita el acceso.
-  const history = await userHistoryCounts(id)
-  if (Object.values(history).some((count) => count > 0)) {
-    return res.status(409).json({
-      message:
-        'No se puede eliminar: el usuario tiene historial (eventos, asistencias, licencias o suplencias). Queda dado de baja.',
-      code: 'USER_HAS_HISTORY',
-      detail: history,
-    })
-  }
-
-  try {
-    await prisma.user.delete({ where: { id } })
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
-      return res.status(409).json({
-        message: 'No se puede eliminar: el usuario tiene registros asociados que lo impiden.',
-      })
-    }
-    throw error
-  }
-
-  // Invalida sesiones BFF y borra la cuenta de Keycloak (best-effort) para no dejar huérfanos.
-  void deleteSessionsForUser(id)
-  void deleteKeycloakUserByEmail(target.email).catch((error) =>
-    console.warn('[admin] keycloak delete user skipped:', error),
-  )
-
-  recordAuditEvent({
-    action: AuditAction.USER_DELETED_BY_ADMIN,
-    actorUserId: (req as any).user?.id ?? null,
-    req,
-    entityType: 'User',
-    entityId: id,
-    metadata: { email: target.email },
-  })
-
-  res.json({ ok: true })
-})
+// No hay borrado definitivo de usuarios: se dan de baja (`PUT /admin/users/:id`), que conserva todo.
+// Borrar dejaba sin autor la auditoría, las correcciones de notas, los visados, las marcas cargadas a
+// mano y los justificativos (32 relaciones quedan en nulo), y se llevaba en cascada sus tipos de
+// evaluación (las evaluaciones cambiaban de columna), sus incidentes y su vínculo de huella.
 
 // Rechazar una solicitud de cuenta: le avisa a la persona y borra lo que cargó al registrarse.
 // Sólo para cuentas sin aprobar y sin actividad. `approvedAt` no alcanza para saber si alguna vez

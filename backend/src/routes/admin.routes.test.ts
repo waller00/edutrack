@@ -816,93 +816,86 @@ describe("admin routes (prisma mock)", () => {
     });
   });
 
-  it("DELETE /admin/users/:id 404 si no existe", async () => {
-    prismaMock.user.findUnique.mockResolvedValue(null);
-    const res = await request(app()).delete("/admin/users/missing").set(adminHdr());
+  it("DELETE /admin/users/:id ya no existe: un usuario se da de baja, nunca se borra", async () => {
+    // Borrar dejaba sin autor la auditoría, las notas, los visados y las marcas cargadas a mano.
+    prismaMock.user.findUnique.mockResolvedValue({ id: "u1", email: "u1@a.com", isActive: false, orgRole: { code: "TEACHER" } });
+    const res = await request(app()).delete("/admin/users/u1").set(adminHdr());
     expect(res.status).toBe(404);
     expect(prismaMock.user.delete).not.toHaveBeenCalled();
-  });
-
-  it("DELETE /admin/users/:id 403 no eliminar administrador", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({
-      id: "adm",
-      email: "adm@a.com",
-      name: "Admin",
-      isActive: false,
-      orgRole: { code: "ADMIN" },
-    });
-    const res = await request(app()).delete("/admin/users/adm").set(adminHdr());
-    expect(res.status).toBe(403);
-    expect(prismaMock.user.delete).not.toHaveBeenCalled();
-  });
-
-  it("DELETE /admin/users/:id 409 si el usuario sigue activo", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({
-      id: "u1",
-      email: "u1@a.com",
-      name: "Activo",
-      isActive: true,
-      orgRole: { code: "TEACHER" },
-    });
-    const res = await request(app()).delete("/admin/users/u1").set(adminHdr());
-    expect(res.status).toBe(409);
-    expect(res.body.message).toMatch(/dado de baja/i);
-    expect(prismaMock.user.delete).not.toHaveBeenCalled();
-  });
-
-  it("DELETE /admin/users/:id ok si está de baja y sin historial: borra usuario y cuenta Keycloak", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({
-      id: "u1",
-      email: "u1@a.com",
-      name: "De baja",
-      isActive: false,
-      orgRole: { code: "TEACHER" },
-    });
-    prismaMock.user.delete.mockResolvedValue({ id: "u1" });
-    const res = await request(app()).delete("/admin/users/u1").set(adminHdr());
-    expect(res.status).toBe(200);
-    expect(prismaMock.substitution.deleteMany).not.toHaveBeenCalled();
-    expect(prismaMock.user.delete).toHaveBeenCalledWith({ where: { id: "u1" } });
-    expect(deleteKeycloakUserByEmailMock).toHaveBeenCalledWith("u1@a.com");
-  });
-
-  it("DELETE /admin/users/:id 409 con historial: no arrastra eventos, asistencias ni suplencias", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({
-      id: "u1",
-      email: "u1@a.com",
-      name: "De baja",
-      isActive: false,
-      orgRole: { code: "STAFF" },
-    });
-    // Creó clases: borrarlo se llevaba esas clases y sus listas de estudiantes en cascada.
-    prismaMock.event.count.mockResolvedValueOnce(12);
-    prismaMock.substitution.count.mockResolvedValueOnce(3);
-    const res = await request(app()).delete("/admin/users/u1").set(adminHdr());
-    expect(res.status).toBe(409);
-    expect(res.body.code).toBe("USER_HAS_HISTORY");
-    expect(res.body.detail).toEqual({ eventsCreated: 12, attendances: 0, medicalLeaves: 0, substitutions: 3 });
-    expect(prismaMock.user.delete).not.toHaveBeenCalled();
-    expect(prismaMock.substitution.deleteMany).not.toHaveBeenCalled();
     expect(deleteKeycloakUserByEmailMock).not.toHaveBeenCalled();
   });
 
-  it("DELETE /admin/users/:id 409 si hay FK que lo impiden (P2003)", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({
-      id: "u1",
-      email: "u1@a.com",
-      name: "De baja",
-      isActive: false,
-      orgRole: { code: "TEACHER" },
+  describe("bajas: nadie se da de baja a sí mismo, y las cuentas de gestión las da de baja Administración", () => {
+    const hdr = (role: string, sub: string) => ({ Authorization: `Bearer ${signAccessToken({ sub, email: `${sub}@e.com`, role })}` });
+    const account = (id: string, role: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      email: `${id}@e.com`,
+      firstName: "N",
+      lastName: "A",
+      isActive: true,
+      isApproved: true,
+      orgRole: { code: role },
+      ...extra,
     });
-    prismaMock.substitution.deleteMany.mockResolvedValue({ count: 0 });
-    const err = new Prisma.PrismaClientKnownRequestError("FK", {
-      code: "P2003",
-      clientVersion: "0.0.0",
+
+    beforeEach(() => {
+      prismaMock.user.update.mockResolvedValue({});
+      cancelActiveWorkMock.mockResolvedValue({ seriesEnded: 0, eventsCancelled: 0, substitutions: 0, biometric: false });
     });
-    prismaMock.user.delete.mockRejectedValueOnce(err);
-    const res = await request(app()).delete("/admin/users/u1").set(adminHdr());
-    expect(res.status).toBe(409);
-    expect(res.body.message).toMatch(/registros asociados/i);
+
+    it("Secretaría no se da de baja ni se pasa a pendiente a sí misma", async () => {
+      prismaMock.user.findUnique.mockImplementation(async () => account("sec", "SECRETARIA"));
+      for (const body of [{ isActive: false }, { isApproved: false }]) {
+        const res = await request(app()).put("/admin/users/sec").set(hdr("SECRETARIA", "sec")).send(body);
+        expect(res.status).toBe(403);
+        expect(res.body.code).toBe("OWN_ACCOUNT_STATUS");
+      }
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+      expect(cancelActiveWorkMock).not.toHaveBeenCalled();
+    });
+
+    it("Secretaría sigue editando sus datos: la ficha reenvía el estado actual y eso no es darse de baja", async () => {
+      prismaMock.user.findUnique.mockImplementation(async () => account("sec", "SECRETARIA"));
+      const res = await request(app())
+        .put("/admin/users/sec")
+        .set(hdr("SECRETARIA", "sec"))
+        .send({ firstName: "Ana", isActive: true, isApproved: true, role: "SECRETARIA" });
+      expect(res.status).toBe(200);
+      expect(prismaMock.user.update).toHaveBeenCalled();
+    });
+
+    it("Secretaría no da de baja, ni pasa a pendiente, ni le cambia el perfil a otra Secretaría, a Dirección o a Adscripción", async () => {
+      for (const role of ["SECRETARIA", "DIRECCION", "ADSCRIPTO"]) {
+        prismaMock.user.findUnique.mockImplementation(async () => account("otra", role));
+        for (const body of [{ isActive: false }, { isApproved: false }, { role: "TEACHER" }]) {
+          const res = await request(app()).put("/admin/users/otra").set(hdr("SECRETARIA", "sec")).send(body);
+          expect(res.status, `${role} ${JSON.stringify(body)}`).toBe(403);
+          expect(res.body.code).toBe("MANAGEMENT_ACCOUNT_ADMIN_ONLY");
+        }
+      }
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+      expect(cancelActiveWorkMock).not.toHaveBeenCalled();
+    });
+
+    it("Administración sí da de baja a una Secretaría", async () => {
+      prismaMock.user.findUnique.mockImplementation(async () => account("otra", "SECRETARIA"));
+      const res = await request(app()).put("/admin/users/otra").set(adminHdr()).send({ isActive: false });
+      expect(res.status).toBe(200);
+      expect(cancelActiveWorkMock).toHaveBeenCalledWith("otra", expect.anything());
+    });
+
+    it("Secretaría sigue dando de baja a docentes y personal", async () => {
+      prismaMock.user.findUnique.mockImplementation(async () => account("doc", "TEACHER"));
+      const res = await request(app()).put("/admin/users/doc").set(hdr("SECRETARIA", "sec")).send({ isActive: false });
+      expect(res.status).toBe(200);
+      expect(cancelActiveWorkMock).toHaveBeenCalledWith("doc", expect.anything());
+    });
+
+    it("Secretaría sigue revisando una solicitud pendiente de Dirección: le puede cambiar el perfil", async () => {
+      prismaMock.user.findUnique.mockImplementation(async () => account("pend", "DIRECCION", { isApproved: false }));
+      const res = await request(app()).put("/admin/users/pend").set(hdr("SECRETARIA", "sec")).send({ role: "TEACHER", isApproved: false });
+      expect(res.status).toBe(200);
+    });
   });
 
   describe("POST /admin/users/:id/reject", () => {

@@ -5,7 +5,7 @@ import { hasPermission } from '@/lib/auth/permissions'
 import RoleGuard from '@/components/auth/RoleGuard'
 import UserActionsMenu from '@/components/admin/UserActionsMenu'
 import BiometricLinkSection from '@/components/profile/BiometricLinkSection'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { api } from '@/lib/api/client'
 import {
   ADMIN_USERS_PAGE_SIZE,
@@ -13,7 +13,6 @@ import {
   buildAdminUsersQueryParams,
   cloneAdminUser,
   countActiveUserFilters,
-  approvalConfirmMessage,
   displayUserName,
   getActiveBadgeClass,
   getAdminUserSaveErrorMessage,
@@ -41,14 +40,15 @@ import {
   Plus,
   SlidersHorizontal,
   Search,
-  Trash2,
   TriangleAlert,
   Unlock,
   X,
 } from 'lucide-react'
 import ScrollRegion from '@/components/common/ScrollRegion'
 import ModuleHeader from '@/components/common/ModuleHeader'
-import { deactivationConfirmMessage, deactivationNotice, type DeactivationImpact } from '@/lib/admin/deactivation'
+import { deactivationNotice, type DeactivationImpact } from '@/lib/admin/deactivation'
+import ConfirmDialog from '@/components/common/ConfirmDialog'
+import { ACCOUNT_LOCK_HINT, accountLock, confirmationContent, type UserConfirmation } from '@/lib/admin/user-confirmations'
 
 type Notice = { text: string; tone: 'success' | 'error' }
 
@@ -77,6 +77,10 @@ function AdminUsersPageContent() {
   const canCreate = hasPermission(me, 'users.create', 'all')
   const canUpdate = hasPermission(me, 'users.update', 'all')
   const canSecurity = hasPermission(me, 'users.security', 'all')
+  // Las cuentas de Secretaría, Dirección y Adscripción las da de baja Administración, y nadie se da
+  // de baja a sí mismo: la pantalla no ofrece lo que el backend rechaza.
+  const canManageProfiles = hasPermission(me, 'profiles.manage', 'all')
+  const lockOf = (u: Pick<AdminUserRow, 'id' | 'role' | 'isApproved'>) => accountLock(u, { id: me?.id, canManageProfiles })
 
   const [data, setData] = useState<{ total: number; page: number; pageSize: number; data: AdminUserRow[] }>({
     total: 0,
@@ -100,6 +104,12 @@ function AdminUsersPageContent() {
   // El error del alta va en su formulario: `msg` sólo se ve dentro de la edición, y un alta
   // rechazada (correo inválido o repetido) no mostraba nada.
   const [createError, setCreateError] = useState('')
+  // Las confirmaciones son un diálogo de la app, no el `confirm()` del navegador.
+  const [confirmation, setConfirmation] = useState<UserConfirmation | null>(null)
+  const [confirmPending, setConfirmPending] = useState(false)
+  const [rejectReason, setRejectReason] = useState('')
+  const rejectReasonId = useId()
+  const closeConfirmation = useCallback(() => setConfirmation(null), [])
 
   const load = useCallback(async (f: AdminUsersListFilters) => {
     setLoading(true)
@@ -185,32 +195,34 @@ function AdminUsersPageContent() {
       setMsg('Usuario inválido. Usá 3 a 30 caracteres: letras, números, punto, guion bajo o guion.')
       return
     }
-    const changes = buildAdminUserEditChanges(editOrig, edit)
     // Pasarlo a inactivo desde la ficha también es una baja: se explica igual.
-    const deactivating = Boolean(editOrig?.isActive) && edit.isActive === false
-    const proceed = deactivating
-      ? await confirmDeactivation(edit)
-      : confirm(changes.length ? `Confirmar cambios:\n - ${changes.join('\n - ')}` : 'No hay cambios. ¿Guardar igualmente?')
-    if (!proceed) return
+    if (Boolean(editOrig?.isActive) && edit.isActive === false) {
+      setConfirmation({ kind: 'deactivate', user: edit, impact: await loadDeactivationImpact(edit), fromEdit: true })
+      return
+    }
+    setConfirmation({ kind: 'save', user: edit, changes: buildAdminUserEditChanges(editOrig, edit) })
+  }
 
+  async function performSave(target: AdminUserRow) {
+    const username = target.username?.trim() ?? ''
     setSaving(true)
     setMsg('')
     try {
-      await api(`/admin/users/${edit.id}`, {
+      await api(`/admin/users/${target.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          role: edit.role,
+          role: target.role,
           username: username || undefined,
-          nationalId: edit.nationalId,
-          firstName: edit.firstName,
-          lastName: edit.lastName,
-          isApproved: edit.isApproved,
-          isActive: edit.isActive,
-          emailVerified: !!edit.emailVerifiedAt,
+          nationalId: target.nationalId,
+          firstName: target.firstName,
+          lastName: target.lastName,
+          isApproved: target.isApproved,
+          isActive: target.isActive,
+          emailVerified: !!target.emailVerifiedAt,
         }),
       })
       await load(filters)
-      setNotice({ tone: 'success', text: `Se guardaron los cambios de ${displayUserName(edit)}.` })
+      setNotice({ tone: 'success', text: `Se guardaron los cambios de ${displayUserName(target)}.` })
       closeEdit()
     } catch (e: unknown) {
       setMsg(getAdminUserSaveErrorMessage(e))
@@ -253,8 +265,7 @@ function AdminUsersPageContent() {
     setCreateError('')
   }
 
-  async function resetPassword(u: AdminUserRow) {
-    if (!confirm(`¿Enviar correo de restablecimiento de contraseña a ${u.email}?`)) return
+  async function performResetPassword(u: AdminUserRow) {
     try {
       const res = await api<{ ok: boolean; message?: string }>(`/admin/users/${u.id}/password/reset`, {
         method: 'POST',
@@ -266,9 +277,7 @@ function AdminUsersPageContent() {
     }
   }
 
-  async function toggleLock(u: AdminUserRow) {
-    const lock = !isAccountLocked(u.lockUntil)
-    if (!confirm(lock ? '¿Bloquear este usuario 15 minutos?' : '¿Desbloquear usuario?')) return
+  async function performLock(u: AdminUserRow, lock: boolean) {
     try {
       await api(`/admin/users/${u.id}/lock?lock=${lock}`, { method: 'PUT' })
       setNotice({ tone: 'success', text: lock ? `Se bloqueó a ${displayUserName(u)} por 15 minutos.` : `Se desbloqueó a ${displayUserName(u)}.` })
@@ -278,9 +287,7 @@ function AdminUsersPageContent() {
     }
   }
 
-  async function toggleApproval(u: AdminUserRow) {
-    const next = !u.isApproved
-    if (!confirm(next ? approvalConfirmMessage(u) : '¿Marcar como pendiente de aprobación?')) return
+  async function performApproval(u: AdminUserRow, next: boolean) {
     try {
       await api(`/admin/users/${u.id}`, { method: 'PUT', body: JSON.stringify({ isApproved: next }) })
       setNotice({ tone: 'success', text: next ? `${displayUserName(u)} fue aprobado.` : `${displayUserName(u)} quedó pendiente de aprobación.` })
@@ -292,18 +299,8 @@ function AdminUsersPageContent() {
 
   // Rechazar borra la solicitud (cuenta, acceso y sesiones) y le avisa a la persona si verificó el
   // correo. El backend lo permite sólo a cuentas sin aprobar y sin actividad.
-  async function rejectUser(u: AdminUserRow) {
+  async function performReject(u: AdminUserRow, reason: string) {
     const name = displayUserName(u)
-    const notice = u.emailVerifiedAt
-      ? 'Le va a llegar un correo avisándole.'
-      : 'No se le manda correo: todavía no verificó la dirección.'
-    const reason = prompt(
-      `¿Rechazar la solicitud de ${name}?\n\n` +
-        `Se borran su cuenta y los datos que cargó al registrarse. ${notice}\n\n` +
-        'Motivo (opcional, se incluye en el correo):',
-      '',
-    )
-    if (reason === null) return
     try {
       const res = await api<{ ok: boolean; notified: boolean }>(`/admin/users/${u.id}/reject`, {
         method: 'POST',
@@ -320,19 +317,24 @@ function AdminUsersPageContent() {
   }
 
   /** La baja dice antes qué se conserva y qué se cancela, con los números de esa persona. */
-  async function confirmDeactivation(u: AdminUserRow): Promise<boolean> {
-    let impact: DeactivationImpact | null = null
+  async function loadDeactivationImpact(u: AdminUserRow): Promise<DeactivationImpact | null> {
     try {
-      impact = await api<DeactivationImpact>(`/admin/users/${u.id}/deactivation-impact`)
+      return await api<DeactivationImpact>(`/admin/users/${u.id}/deactivation-impact`)
     } catch {
       // Sin los números igual se explica qué pasa.
+      return null
     }
-    return confirm(deactivationConfirmMessage(displayUserName(u), impact))
   }
 
   async function toggleActive(u: AdminUserRow) {
-    const next = !u.isActive
-    if (next ? !confirm('¿Dar de alta al usuario?') : !(await confirmDeactivation(u))) return
+    if (u.isActive) {
+      setConfirmation({ kind: 'deactivate', user: u, impact: await loadDeactivationImpact(u), fromEdit: false })
+    } else {
+      setConfirmation({ kind: 'activate', user: u })
+    }
+  }
+
+  async function performActive(u: AdminUserRow, next: boolean) {
     try {
       const res = await api<{ deactivation?: DeactivationImpact }>(`/admin/users/${u.id}`, { method: 'PUT', body: JSON.stringify({ isActive: next }) })
       setNotice({ tone: 'success', text: next ? `${displayUserName(u)} fue dado de alta.` : deactivationNotice(displayUserName(u), res?.deactivation) })
@@ -342,24 +344,38 @@ function AdminUsersPageContent() {
     }
   }
 
-  async function deleteUser(u: AdminUserRow) {
-    if (u.isActive) return
-    const name = displayUserName(u)
-    if (
-      !confirm(
-        `¿Eliminar definitivamente a ${name}?\n\n` +
-          'Esta acción no se puede deshacer: se borra la cuenta (incluido el acceso). ' +
-          'Si tiene historial (eventos, asistencias, licencias o suplencias) no se elimina y queda dado de baja. ' +
-          'El historial de auditoría se conserva de forma anónima.',
-      )
-    )
-      return
+  function openReject(u: AdminUserRow) {
+    setRejectReason('')
+    setConfirmation({ kind: 'reject', user: u })
+  }
+
+  function performConfirmation(c: UserConfirmation): Promise<void> {
+    switch (c.kind) {
+      case 'save':
+        return performSave(c.user)
+      case 'deactivate':
+        return c.fromEdit ? performSave(c.user) : performActive(c.user, false)
+      case 'activate':
+        return performActive(c.user, true)
+      case 'approval':
+        return performApproval(c.user, c.next)
+      case 'reset-password':
+        return performResetPassword(c.user)
+      case 'lock':
+        return performLock(c.user, c.lock)
+      case 'reject':
+        return performReject(c.user, rejectReason)
+    }
+  }
+
+  async function runConfirmation() {
+    if (!confirmation || confirmPending) return
+    setConfirmPending(true)
     try {
-      await api(`/admin/users/${u.id}`, { method: 'DELETE' })
-      setNotice({ tone: 'success', text: `${name} fue eliminado definitivamente.` })
-      await load(filters)
-    } catch (e: unknown) {
-      setNotice({ tone: 'error', text: getAdminUserSaveErrorMessage(e) })
+      await performConfirmation(confirmation)
+    } finally {
+      setConfirmPending(false)
+      setConfirmation(null)
     }
   }
 
@@ -368,14 +384,14 @@ function AdminUsersPageContent() {
       return (
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
           {u.emailVerifiedAt && (
-            canUpdate && <button type="button" onClick={() => void toggleApproval(u)} className="min-h-10 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-400">
+            canUpdate && <button type="button" onClick={() => setConfirmation({ kind: 'approval', user: u, next: true })} className="min-h-10 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-400">
               Aprobar
             </button>
           )}
           {canUpdate && <button type="button" onClick={() => openEdit(u)} aria-label="Revisar solicitud" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-400">
             <Pencil className="h-4 w-4" aria-hidden />Revisar
           </button>}
-          {canUpdate && <button type="button" onClick={() => void rejectUser(u)} aria-label="Rechazar solicitud" className="min-h-10 rounded-lg border border-red-200 bg-red-50 px-3 text-xs font-medium text-red-700 hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-red-300">
+          {canUpdate && <button type="button" onClick={() => openReject(u)} aria-label="Rechazar solicitud" className="min-h-10 rounded-lg border border-red-200 bg-red-50 px-3 text-xs font-medium text-red-700 hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-red-300">
             Rechazar
           </button>}
         </div>
@@ -387,12 +403,14 @@ function AdminUsersPageContent() {
       ? `${ICON_ACTION_BTN} border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 focus:ring-emerald-400`
       : `${ICON_ACTION_BTN} border-amber-300 bg-amber-50 text-amber-700 hover:border-amber-400 hover:bg-amber-100 focus:ring-amber-300`
     const locked = isAccountLocked(u.lockUntil)
+    // Ni la propia cuenta ni (sin ser Administración) una de Secretaría, Dirección o Adscripción se
+    // dan de baja ni pasan a pendiente desde acá. No hay borrado definitivo: la baja conserva todo.
+    const statusLocked = lockOf(u) !== null
     const actions = [
-      { granted: canUpdate, label: 'Volver a pendiente', icon: CheckCircle2, onSelect: () => void toggleApproval(u) },
-      { granted: canSecurity, label: 'Restablecer contraseña', icon: KeyRound, onSelect: () => void resetPassword(u) },
-      { granted: canSecurity, label: locked ? 'Desbloquear' : 'Bloquear 15 min', icon: locked ? Unlock : Lock, onSelect: () => void toggleLock(u) },
-      { granted: canUpdate, label: u.isActive ? 'Dar de baja' : 'Dar de alta', icon: u.isActive ? X : CheckCircle2, onSelect: () => void toggleActive(u), destructive: u.isActive },
-      ...(!u.isActive ? [{ granted: canUpdate, label: 'Eliminar definitivamente', icon: Trash2, onSelect: () => void deleteUser(u), destructive: true }] : []),
+      { granted: canUpdate && !statusLocked, label: 'Volver a pendiente', icon: CheckCircle2, onSelect: () => setConfirmation({ kind: 'approval', user: u, next: false }) },
+      { granted: canSecurity, label: 'Restablecer contraseña', icon: KeyRound, onSelect: () => setConfirmation({ kind: 'reset-password', user: u }) },
+      { granted: canSecurity, label: locked ? 'Desbloquear' : 'Bloquear 15 min', icon: locked ? Unlock : Lock, onSelect: () => setConfirmation({ kind: 'lock', user: u, lock: !locked }) },
+      { granted: canUpdate && (!u.isActive || !statusLocked), label: u.isActive ? 'Dar de baja' : 'Dar de alta', icon: u.isActive ? X : CheckCircle2, onSelect: () => void toggleActive(u), destructive: u.isActive },
     ].filter((action) => action.granted)
 
     return (
@@ -457,6 +475,10 @@ function AdminUsersPageContent() {
       </div>
     )
   }
+
+  // La traba sale del estado guardado: una solicitud pendiente se revisa como siempre.
+  const editLock = editOrig ? lockOf(editOrig) : null
+  const confirmationView = confirmation ? confirmationContent(confirmation) : null
 
   const selectCls =
     'min-h-11 min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/40'
@@ -810,7 +832,7 @@ function AdminUsersPageContent() {
               <p className="mt-1 text-xs text-slate-500">{edit.email}</p>
               <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label htmlFor="edit-user-usuario-login" className="mb-1 block text-xs font-medium text-slate-600">Usuario (login)</label>
+                  <label htmlFor="edit-user-usuario-login" className="mb-1 block text-xs font-medium text-slate-600">Usuario</label>
                   <input
                     id="edit-user-usuario-login"
                     value={edit.username ?? ''}
@@ -847,8 +869,9 @@ function AdminUsersPageContent() {
                     <select
                       id="edit-user-rol"
                       value={edit.role}
+                      disabled={editLock !== null}
                       onChange={(e) => setEdit({ ...edit, role: e.target.value })}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/40"
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:bg-slate-50 disabled:text-slate-500"
                     >
                       {!roleChoices.some((r) => r.code === edit.role) && edit.role !== 'ADMIN' ? (
                         <option value={edit.role}>{getRoleLabel(edit.role)}</option>
@@ -877,8 +900,9 @@ function AdminUsersPageContent() {
                       <select
                         id="edit-user-aprobacion"
                         value={edit.isApproved ? 'true' : 'false'}
+                        disabled={editLock !== null}
                         onChange={(e) => setEdit({ ...edit, isApproved: e.target.value === 'true' })}
-                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-50 disabled:text-slate-500"
                       >
                         <option value="false">Pendiente</option>
                         <option value="true">Aprobado</option>
@@ -889,8 +913,9 @@ function AdminUsersPageContent() {
                       <select
                         id="edit-user-estado-cuenta"
                         value={edit.isActive ? 'true' : 'false'}
+                        disabled={editLock !== null}
                         onChange={(e) => setEdit({ ...edit, isActive: e.target.value === 'true' })}
-                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-50 disabled:text-slate-500"
                       >
                         <option value="true">Alta</option>
                         <option value="false">Baja</option>
@@ -920,6 +945,7 @@ function AdminUsersPageContent() {
                   </p>
                 </div>
               </div>
+              {editLock && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">{ACCOUNT_LOCK_HINT[editLock]}</p>}
               {msg && <p className="mt-3 text-sm text-red-600">{msg}</p>}
               <div className="mt-6 flex flex-col justify-end gap-2 border-t border-slate-100 pt-4 sm:flex-row">
                 <button
@@ -965,6 +991,36 @@ function AdminUsersPageContent() {
               />
             </div>
           </div>
+        )}
+
+        {confirmation && confirmationView && (
+          <ConfirmDialog
+            title={confirmationView.title}
+            message={confirmationView.message}
+            confirmLabel={confirmationView.confirmLabel}
+            tone={confirmationView.tone}
+            pending={confirmPending}
+            onConfirm={() => void runConfirmation()}
+            onCancel={closeConfirmation}
+          >
+            {confirmation.kind === 'reject' && (
+              <div>
+                <label htmlFor={rejectReasonId} className="mb-1 block text-xs font-medium text-slate-600">
+                  Motivo (opcional)
+                </label>
+                <textarea
+                  id={rejectReasonId}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  disabled={confirmPending}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/40"
+                />
+                {confirmation.user.emailVerifiedAt && <p className="mt-1 text-xs text-slate-500">Se incluye en el correo que le llega.</p>}
+              </div>
+            )}
+          </ConfirmDialog>
         )}
       </main>
     </>
