@@ -229,8 +229,10 @@ docker compose up -d --build auth  # rebuild solo el backend
 > sin autenticar en el optimizador): **no usar `next/image`** ni abrir esa ruta antes de migrar.
 > Vencida la fecha, Trivy corta el deploy.
 
-> **Borrar físicamente sólo lo que no tiene historial.** Estudiantes con notas, asistencias o cuotas
-> pagas (`STUDENT_HAS_HISTORY`), ciclos con libretas y orientaciones en uso (se desactivan) no se
+> **Borrar físicamente sólo lo que no tiene historial.** Estudiantes con notas, asistencias, cuotas
+> pagas o seguimiento (adecuaciones, justificativos, juicios de reunión, previas, conducta:
+> `STUDENT_HAS_HISTORY`, el seguimiento sumado en `followUpRecords` para no revelar una adecuación
+> a quien no las ve), ciclos con libretas y orientaciones en uso (se desactivan) no se
 > borran: las cascadas se llevaban escolaridad, listas y libretas. `DELETE /events/purge-all` y
 > `/attendance/purge-all` son herramientas de pruebas (`isAdminTestingToolsEnabled`) y, como
 > `/admin/testing`, piden además `profiles.manage`: Secretaría configura el sistema y borra agenda y
@@ -305,6 +307,26 @@ docker compose up -d --build auth  # rebuild solo el backend
 > curso (`shareInFlight`, `lib/in-flight.ts`). Cada conteo de `/stats` va **dentro** del filtro
 > (`withinFilter`, un `AND`): con `{ ...where, status }` el estado del conteo pisaba el del filtro y
 > con "Estado: Tarde" la tasa de presencia llegó a 803 %.
+
+> **Cancelar o eliminar una serie que ya tuvo clases no se lleva su pasado**
+> (`services/events/series-removal.ts`, en `PUT /events/:id/cancel` y `DELETE /events/:id`).
+> `getPlannedInstances` deja afuera todo lo cancelado, con su historia: cancelar en octubre una
+> serie de marzo borraba de la asistencia del personal y de la liquidación las clases dadas (y las
+> ausencias de quien no vino). Ahora se corta como una edición (`splitEventDefinitionForEdit`): la
+> versión actual termina el último día que ya tuvo clase (hoy, o ayer si la de hoy no empezó) y lo
+> que viene pasa a una versión nueva **cancelada** que «Reactivar» devuelve; Moodle la trata como
+> cualquier serie reemplazada o cancelada (30 días de gracia). Sus cambios de un día y suplencias de
+> ahí en adelante se cancelan, como al dar de baja a alguien. Lo que no empezó se cancela entero; lo
+> que ya pasó entero también, pero la Agenda lo avisa antes (`GET /events/removal-preview`, el
+> diálogo de `lib/admin/event-removal.ts`): sale de la asistencia y es sólo para lo cargado por
+> error. La edición no cancela (`USE_CANCEL`): el estado «Cancelado» pasaba la serie entera. Las
+> versiones de una serie tienen el mismo inicio: el calendario del cliente respeta `effectiveFrom` /
+> `effectiveUntil` (`event-occurrences.ts`), si no cada día sale repetido.
+
+> **Los avisos de gestión van por permiso, no por rol** (`usersWithPermission`,
+> `services/notifications/recipients.ts`). «Docente no presente en aula» va a quien tiene
+> `attendance.update` `all` (Secretaría y Administración): buscado por rol ADMIN le llegaba sólo a la
+> cuenta del sistema.
 
 > **Los indicadores del personal comparan con el período anterior sin acotarlo al ciclo**
 > (`/analytics/dashboard`): un rango de marzo a octubre se compara con julio–febrero, que cae en el
@@ -765,6 +787,15 @@ y `lib/messages/`.
 > `resolveSchoolYearIdForList`: sin eso, Dirección y Adscripción veían siempre el ciclo activo.
 > Nada de `role === 'ADMIN'` para decidir qué se ve: Secretaría gestiona cursos, ciclos y personal
 > como Administración (en `routes/courses.ts` lo decide `catalogViewer` por permisos).
+
+> **Una asignatura es del catálogo; su lugar en el plan es de cada curso y ciclo.** La misma
+> «Matemática» (`Subject`) la comparten todos los cursos y ciclos (`SubjectCourseAssignment`), y la
+> libreta se arma con su id: separarla al renombrar partiría sus libretas. Desde un curso, quitar,
+> desactivar u ordenar toca sólo la asignación que muestra la lista (`assignmentId`,
+> `resolvePlanAssignment`): antes quitar apagaba también las de todo el nivel (de cualquier nivel) y
+> de otros ciclos, y editar le aplicaba estado y orden a una cualquiera. Una de todo el nivel se
+> cambia sólo con `?alcance=nivel` (`LEVEL_WIDE_SUBJECT`: la pantalla lo pregunta aparte). El nombre
+> sí es del catálogo: la lista trae `otherCourses` y la pantalla avisa en cuántos cursos más cambia.
 
 > **Los informes de los indicadores (PDF y Excel) salen del mismo cálculo que la pantalla.**
 > "Descargar informe" en Indicadores del personal (`GET /analytics/report`, `loadStaffIndicators`

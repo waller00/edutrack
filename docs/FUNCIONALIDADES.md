@@ -188,7 +188,12 @@ En vistas de administración, el **año lectivo activo** filtra listados (asiste
 **Pantalla:** `/admin/courses`
 
 - Catálogo de **cursos por ciclo lectivo** (p. ej. orientaciones distintas = cursos distintos).
-- **Materias/asignaturas** asociadas a cada curso.
+- **Materias/asignaturas** asociadas a cada curso. La asignatura es del catálogo (la misma en todos
+  los cursos y ciclos); su lugar en el plan es de cada curso y ciclo. **Quitar del plan** pregunta
+  con un diálogo de EduTrack y la quita sólo de ese curso: sigue en los otros, en los ciclos
+  anteriores, y lo cargado (clases, libretas, notas) no se borra. Si está en el plan de todo el nivel,
+  lo dice y se quita de todos sólo si se confirma aparte. **Renombrarla** la renombra en todos los
+  cursos que la tienen, y el formulario avisa en cuántos.
 - Asignación de docentes a materias donde aplica.
 - Soporte a bloques de clase contiguos para lógica de asistencia docente.
 
@@ -226,6 +231,9 @@ Registro **sin login obligatorio** del alumnado:
   mandarlas al guardar es 403 (`TUITION_FORBIDDEN`).
 - Filtros por ciclo lectivo y curso. El buscador encuentra por cualquier parte del nombre y del
   apellido, en cualquier orden y sin tildes, o por la cédula con o sin puntos.
+- **Eliminar** a un estudiante sólo se puede si no tiene historia: con notas, asistencias, cuotas
+  pagas o registros de seguimiento (adecuaciones, justificativos, juicios de reunión, previas,
+  conducta) se da de baja su matrícula.
 - La ficha edita la matrícula **del año que se está viendo**. A quien egresó o se fue se le corrige la
   última, y no vuelve a quedar matriculado en el ciclo en curso. La orientación se elige y se conserva
   al editar; el resultado del año, la baja y su año se pueden borrar si se cargaron por error.
@@ -242,7 +250,18 @@ Registro **sin login obligatorio** del alumnado:
 - Creación de **eventos** (turnos, clases, reuniones) con fecha/hora, tipo, usuario asignado.
 - Asociación a **ciclo lectivo** y, cuando corresponde, curso/materia.
 - Estados: programado, en curso, finalizado, cancelado.
-- Cancelación y edición con permisos.
+- Cancelación y edición con permisos. **Cancelar o eliminar pregunta antes con un diálogo de
+  EduTrack que dice qué pasa con cada actividad:**
+  - Una serie que **ya tuvo clases** no se borra: termina hoy (o ayer, si la clase de hoy todavía no
+    empezó) y lo que viene queda cancelado. Las clases dadas siguen en la asistencia del personal y
+    en la liquidación; los cambios de un día y las suplencias previstas desde ahí se cancelan.
+    «Reactivar» devuelve lo que viene. En la lista queda como dos filas: la serie «hasta» el corte y
+    lo cancelado «desde» el día siguiente.
+  - Lo que **todavía no empezó** se cancela entero, y «Reactivar» lo devuelve.
+  - Lo que **ya pasó entero** (una clase suelta o una serie terminada) se cancela, pero sale de la
+    asistencia del personal y de la liquidación: el diálogo lo avisa en rojo, porque es sólo para lo
+    cargado por error.
+  - El formulario de edición no ofrece «Cancelado» (se cancela con «Cancelar»).
 - Al asignar usuario a evento → **ensure Moodle user** si integración activa.
 - Notificaciones in-app a usuarios afectados.
 - Filtros por fecha, usuario, curso, ciclo.
@@ -376,6 +395,8 @@ titular, y nadie suple su propia clase.
 
 - Tipos: llegada tarde, no-show docente, salida anticipada, etc.
 - Generación automática desde biométrico/monitor o gestión asociada a eventos.
+- «Docente no presente en aula» avisa en la campana a quien controla la asistencia del personal
+  (Secretaría y Administración: `attendance.update` para todo el centro).
 - API dedicada (`attendance-incidents`).
 
 ---
