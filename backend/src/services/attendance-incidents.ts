@@ -6,20 +6,19 @@ import { buildPresenceSpans, resolveOccurrenceOutcome } from "./attendance/cover
 import { findApprovedLicenseCoveringEventTime } from "./medicalLeaveReconciliation.js";
 import { isNonWorkingInstant } from "./non-working-days.js";
 import { notifyUsers } from "./notifications/notify.js";
+import { usersWithPermission } from "./notifications/recipients.js";
 
-async function notifyAdminsAttendanceIncident(title: string, body: string, actionUrl = "/admin/attendance") {
-  const admins = await prisma.user.findMany({
-    where: {
-      isActive: true,
-      isApproved: true,
-      orgRole: { code: "ADMIN" },
-    },
-    select: { id: true },
-  });
+/**
+ * El aviso va a quien controla la asistencia del personal (`attendance.update` para todo el
+ * centro): Secretaría y Administración. Antes se buscaba el rol ADMIN y sólo le llegaba a la
+ * cuenta del sistema; Secretaría, que arma las suplencias, no se enteraba.
+ */
+async function notifyStaffControlAttendanceIncident(title: string, body: string, actionUrl = "/admin/attendance") {
+  const recipients = await usersWithPermission("attendance.update", "all");
 
   // Sólo en la campana: un incidente de marcación no justifica despertar el celular.
   await notifyUsers(
-    admins.map((admin) => admin.id),
+    recipients,
     { type: "ATTENDANCE_INCIDENT", title, body, actionUrl },
     { push: false },
   );
@@ -168,7 +167,7 @@ async function openNoShowIfAbsent(tx: any, userId: string, ev: NoShowCandidate, 
     },
     select: { id: true, title: true, description: true },
   });
-  await notifyAdminsAttendanceIncident(created.title, created.description || "Incidente de asistencia detectado.");
+  await notifyStaffControlAttendanceIncident(created.title, created.description || "Incidente de asistencia detectado.");
   return 1;
 }
 
