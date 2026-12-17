@@ -5,6 +5,7 @@ import { uruguayWallToUtc, uruguayYmdEndOfDayToUtc, uruguayYmdOfInstant } from '
 import { expandRecurringEvent } from '../events/events-query.js'
 import { occurrenceYmdOf } from './events/occurrence-instant.js'
 import { storedDayYmd } from './medical-leave-dates.js'
+import { loadNonWorkingYmds } from './non-working-days.js'
 import { createSubstitution, SubstitutionError } from './substitutions.js'
 import { notifyUsers } from './notifications/notify.js'
 import { findActiveCourseOffering, getActiveSchoolYearId } from './school-year-service.js'
@@ -74,14 +75,6 @@ const civilNoon = (ymd: string) => `${ymd}T12:00:00.000Z`
 const nameOf = (u: { name: string | null; firstName?: string | null; lastName?: string | null; email: string }) =>
   u.name || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email
 
-async function closedDays(from: string, to: string): Promise<Set<string>> {
-  const rows = await prisma.nonWorkingDay.findMany({
-    where: { date: { gte: new Date(`${from}T00:00:00.000Z`), lte: new Date(`${to}T23:59:59.999Z`) } },
-    select: { date: true },
-  })
-  return new Set(rows.flatMap((d) => [d.date.toISOString().slice(0, 10), occurrenceYmdOf(d.date)]))
-}
-
 /** Las clases que se cubren (las de `where`) en los días del período, con quién cubre cada una. */
 async function loadCoverage(period: CoveragePeriod, where: Prisma.EventWhereInput, now: Date): Promise<Coverage> {
   const { from, to } = period
@@ -96,7 +89,7 @@ async function loadCoverage(period: CoveragePeriod, where: Prisma.EventWhereInpu
         assignedUser: { select: { name: true, firstName: true, lastName: true, email: true } },
       },
     }),
-    closedDays(from, to),
+    loadNonWorkingYmds(from, to),
   ])
 
   const occurrencesByEvent = new Map<string, Array<{ ymd: string; startAt: Date }>>()

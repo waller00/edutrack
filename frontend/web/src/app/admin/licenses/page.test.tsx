@@ -122,6 +122,7 @@ describe('LicensesPage', () => {
     })
 
     render(<LicensesPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Días no laborables' }))
 
     await waitFor(() => {
       expect(mockedApi).toHaveBeenCalledWith(
@@ -342,15 +343,18 @@ describe('LicensesPage', () => {
   it('los días no laborables usan el calendario y muestran el formulario de alta a pedido', async () => {
     mockedApi.mockResolvedValue({ data: [] })
     render(<LicensesPage />)
-    await waitFor(() => expect(mockedApi).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledTimes(2))
     fireEvent.click(screen.getByRole('button', { name: 'Días no laborables' }))
     const summary = screen.getByText('Marcar feriado o día no laborable')
     expect(summary.closest('details')).not.toHaveAttribute('open')
     fireEvent.click(summary)
-    fireEvent.change(screen.getByLabelText('Fecha'), { target: { value: '12/06/2026' } })
-    fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'Feriado' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar día' }))
-    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/non-working-days', { method: 'POST', body: JSON.stringify({ date: '2026-06-12', type: 'NON_WORKING_DAY', reason: 'Feriado' }) }))
+    fireEvent.click(screen.getByRole('button', { name: 'Qué días Elegí los días' }))
+    fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '29/06/2026' } })
+    fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '10/07/2026' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
+    fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'Vacaciones de julio' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/non-working-days', { method: 'POST', body: JSON.stringify({ from: '2026-06-29', to: '2026-07-10', type: 'NON_WORKING_DAY', reason: 'Vacaciones de julio' }) }))
     fireEvent.click(screen.getByRole('button', { name: /Período/ }))
     fireEvent.change(screen.getByLabelText('Fecha inicio'), { target: { value: '01/06/2026' } })
     fireEvent.change(screen.getByLabelText('Fecha fin'), { target: { value: '30/06/2026' } })

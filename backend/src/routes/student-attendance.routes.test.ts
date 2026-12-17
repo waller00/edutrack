@@ -22,7 +22,8 @@ const { prismaMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
-vi.mock("../services/non-working-days.js", () => ({
+vi.mock("../services/non-working-days.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/non-working-days.js")>()),
   findNonWorkingDayForDate: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("../services/school-year-service.js", () => ({

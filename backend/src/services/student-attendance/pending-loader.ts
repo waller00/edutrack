@@ -1,6 +1,7 @@
 import { prisma } from '../../db/prisma.js'
 import { applyEventStartDateFilter, expandRecurringEvent } from '../../events/events-query.js'
 import { occurrenceYmdOf } from '../events/occurrence-instant.js'
+import { loadNonWorkingYmds } from '../non-working-days.js'
 import { selectPendingOccurrences, sessionKey, type ExpandedOccurrence, type PendingRow } from './pending.js'
 
 /**
@@ -100,18 +101,15 @@ function expandOccurrences(events: any[], substitutes: ReadonlyMap<string, Perso
 }
 
 async function sessionsAndHolidays(eventIds: readonly string[], from: string, to: string) {
-  const [nonWorkingRows, sessionRows] = await Promise.all([
-    (prisma as any).nonWorkingDay.findMany({
-      where: { date: { gte: new Date(`${from}T00:00:00.000Z`), lte: new Date(`${to}T00:00:00.000Z`) } },
-      select: { date: true },
-    }),
+  const [nonWorkingYmds, sessionRows] = await Promise.all([
+    loadNonWorkingYmds(from, to),
     prisma.studentAttendanceSession.findMany({
       where: { occurrenceYmd: { gte: from, lte: to }, eventId: { in: [...eventIds] } },
       select: { id: true, eventId: true, occurrenceYmd: true, status: true, lockedAt: true },
     }),
   ])
   return {
-    nonWorkingYmds: new Set<string>(nonWorkingRows.map((row: { date: Date }) => new Date(row.date).toISOString().slice(0, 10))),
+    nonWorkingYmds,
     sessions: new Map(
       sessionRows.map((s) => [sessionKey(s.eventId, s.occurrenceYmd), { id: s.id, status: s.status as string, lockedAt: s.lockedAt }]),
     ),

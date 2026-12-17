@@ -965,10 +965,10 @@ function AdminEventsContent() {
   const loadNonWorkingDays = useCallback(async () => {
     try {
       const year = Number(getTodayYmdInUruguay().slice(0, 4))
-      const rows = await api<Array<{ date: string }>>(
+      const response = await api<{ data?: Array<{ date: string }> }>(
         `/non-working-days?from=${year}-01-01&to=${year + 1}-12-31`,
       )
-      setNonWorkingYmds(new Set((Array.isArray(rows) ? rows : []).map((r) => String(r.date).slice(0, 10))))
+      setNonWorkingYmds(new Set((response.data ?? []).map((r) => String(r.date).slice(0, 10))))
     } catch {
       setNonWorkingYmds(new Set())
     }

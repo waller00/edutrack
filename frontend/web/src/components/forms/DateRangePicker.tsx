@@ -21,6 +21,8 @@ type Props = DateRange & {
   openEndLabel?: string
   /** Lo que dice arriba del botón: "Período" si no se dice otra cosa. */
   label?: string
+  /** Lo que dice sin fechas. En un filtro es "Todo el período"; en un alta, que falta elegir. */
+  emptyLabel?: string
 }
 
 // UTC keeps calendar arithmetic independent of the browser's timezone.
@@ -32,14 +34,14 @@ function ymd(date: Date) {
   return date.toISOString().slice(0, 10)
 }
 
-function rangeLabel({ startDate, endDate }: DateRange, openEndLabel?: string) {
+function rangeLabel({ startDate, endDate }: DateRange, openEndLabel?: string, emptyLabel = 'Todo el período') {
   if (startDate && endDate) return startDate === endDate ? ymdToDmy(startDate) : `${ymdToDmy(startDate)} – ${ymdToDmy(endDate)}`
   if (startDate) return openEndLabel ? `${ymdToDmy(startDate)} – ${openEndLabel}` : `Desde ${ymdToDmy(startDate)}`
   if (endDate) return `Hasta ${ymdToDmy(endDate)}`
-  return 'Todo el período'
+  return emptyLabel
 }
 
-export default function DateRangePicker({ startDate, endDate, onChange, presets: customPresets, label = 'Período', openEndLabel }: Props) {
+export default function DateRangePicker({ startDate, endDate, onChange, presets: customPresets, label = 'Período', openEndLabel, emptyLabel }: Props) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -131,7 +133,7 @@ export default function DateRangePicker({ startDate, endDate, onChange, presets:
         className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 hover:border-emerald-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600"
       >
         <CalendarDays className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-        <span id={`${id}-value`} className="min-w-0 flex-1">{rangeLabel({ startDate, endDate }, openEndLabel)}</span>
+        <span id={`${id}-value`} className="min-w-0 flex-1">{rangeLabel({ startDate, endDate }, openEndLabel, emptyLabel)}</span>
         <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden />
       </button>
       {open && (

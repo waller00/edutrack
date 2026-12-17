@@ -35,6 +35,7 @@ import { prisma } from '../src/db/prisma.js'
 import { getAppTimezone, uruguayWallToUtc, uruguayYmdOfInstant } from '../src/config/app-timezone.js'
 import { expandRecurringEvent } from '../src/events/events-query.js'
 import { occurrenceYmdOf } from '../src/services/events/occurrence-instant.js'
+import { loadNonWorkingYmds } from '../src/services/non-working-days.js'
 import * as D from './data/liceo-basico.js'
 
 // ─── Parámetros ─────────────────────────────────────────────────────────────
@@ -264,11 +265,7 @@ async function loadPeople(): Promise<Map<string, Person>> {
 async function loadSchoolDays(from: string): Promise<string[]> {
   const first = addDays(from, -30)
   const last = addDays(TODAY, 30)
-  const rows = await prisma.nonWorkingDay.findMany({
-    where: { date: { gte: new Date(`${first}T00:00:00.000Z`), lte: new Date(`${last}T23:59:59.999Z`) } },
-    select: { date: true },
-  })
-  const closed = new Set(rows.flatMap((r) => [r.date.toISOString().slice(0, 10), uruguayYmdOfInstant(r.date)]))
+  const closed = await loadNonWorkingYmds(first, last)
   return eachYmd(first, last).filter((ymd) => weekday(ymd) >= 1 && weekday(ymd) <= 5 && !closed.has(ymd))
 }
 

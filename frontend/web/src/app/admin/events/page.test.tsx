@@ -415,6 +415,20 @@ describe('AdminEvents', () => {
     expect(await screen.findByRole('heading', { name: 'Suplencia de clase' })).toBeInTheDocument()
   })
 
+  it('el calendario marca los feriados y días no laborables', async () => {
+    const ymd = ymdOffset(0)
+    mockedApi.mockImplementation(async (url: string) => {
+      if (String(url).includes('events/all')) return { total: 1, page: 1, pageSize: 20, data: [baseEvent] }
+      if (String(url).startsWith('/non-working-days')) return { data: [{ id: 'n1', date: ymd, type: 'HOLIDAY', reason: 'Feriado' }] }
+      return { data: [] }
+    })
+    render(<AdminEvents />)
+    await screen.findAllByText('Clase matutina')
+    fireEvent.click(screen.getByRole('button', { name: 'Calendario' }))
+    const calendar = await screen.findByRole('region', { name: 'Calendario de actividades' })
+    expect(await within(calendar).findAllByText('No laborable')).toHaveLength(1)
+  })
+
   it('bloquea acciones del calendario para ocurrencias pasadas', async () => {
     const ymd = ymdOffset(-1)
     const event = {

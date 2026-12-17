@@ -598,7 +598,8 @@ async function setupYears(): Promise<Map<Year, YearCtx>> {
       for (const ymd of eachYmd(seed.from, seed.to ?? seed.from)) {
         if (weekday(ymd) === 0 || weekday(ymd) === 6) continue
         nonWorking.add(ymd)
-        nwdRows.push({ date: dayStart(ymd), type: seed.type, reason: seed.reason, notes: seed.notes ?? null, schoolYearId: sy.id })
+        // Medianoche UTC, como los que se marcan en pantalla (services/non-working-days.ts).
+        nwdRows.push({ date: new Date(`${ymd}T00:00:00.000Z`), type: seed.type, reason: seed.reason, notes: seed.notes ?? null, schoolYearId: sy.id })
       }
     }
     await prisma.nonWorkingDay.createMany({ data: nwdRows })

@@ -183,7 +183,19 @@ En vistas de administración, el **año lectivo activo** filtra listados (asiste
 
 ### 6.3 Días no laborables
 
-- API de **días no laborables** (`non-working-days`) para calendario institucional.
+**Pantalla:** `/admin/licenses` → «Días no laborables» · **API:** `non-working-days`
+
+- Los marca Administración o Secretaría **por período**, en el mismo calendario que las licencias:
+  primer día y último, o uno solo. Se guardan todos los días, también sábado y domingo.
+- La lista muestra cada período en una fila ("29/06/2026 al 10/07/2026", 12 días) y se **edita**
+  (acortar, alargar, cambiar el motivo) o se **elimina** entero. Los que se cargaron día por día se
+  ven igual, aunque les falte el fin de semana.
+- Si el período pisa un día ya marcado con otro motivo (un feriado en medio de unas vacaciones),
+  dice cuál es y pregunta antes de reemplazarlo.
+- Esos días no se pasa lista, el reloj no toma marcas, no se crean suplencias ni actividades
+  sueltas, no cuentan en la liquidación, y la agenda los muestra como «No laborable».
+- **Pendiente:** Asistencia del personal y sus indicadores todavía no los descuentan: una clase de
+  un día no laborable figura como ausencia.
 
 ---
 

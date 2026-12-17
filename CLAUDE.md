@@ -271,6 +271,16 @@ docker compose up -d --build auth  # rebuild solo el backend
 > `coverage`; `GET /attendance/my-school-year` da el rango del ciclo activo. Cada número dice de
 > cuántos sale, y una clase con suplente es "Ausencia con suplente", no una falta en rojo.
 
+> **Los días no laborables se guardan uno por fila y se manejan por período**
+> (`services/non-working-days.ts`, `components/admin/licenses/NonWorkingDaysPanel.tsx`). Todo lo que
+> los consulta pregunta por un día, así que el período no tiene tabla: la pantalla junta los días
+> seguidos con el mismo tipo, motivo y notas (`groupNonWorkingDays`, salteando fines de semana), y
+> `saveNonWorkingRange` los guarda en una transacción, sin pisar otro motivo sin confirmar
+> (`DAYS_ALREADY_MARKED`). El día de una fila es su **día UTC**: buscarlo por franja
+> (`findNonWorkingDayForDate`, `loadNonWorkingYmds`), nunca por igualdad. El seed los escribía a las
+> 03:00 UTC, la búsqueda era a las 00:00 exactas y ningún feriado sembrado se reconocía (hasta el
+> 17/12/2026). Tampoco convertirlo a Uruguay: las 00:00 UTC son la víspera.
+
 > **Asistencia del personal rearma todo el ciclo en cada carga.** Las ausencias sin marca no se
 > guardan: `/attendance/all` y `/stats` (y Mis asistencias y la liquidación) expanden las clases con
 > `getPlannedInstances`. Ahí nada de conversiones de zona horaria por día ni por marca: van una vez

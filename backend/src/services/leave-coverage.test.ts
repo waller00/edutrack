@@ -105,6 +105,12 @@ describe('loadLeaveCoverage', () => {
     expect(coverage.series[0]!.occurrences.map((o) => o.ymd)).toEqual(['2026-11-17', '2026-11-19', '2026-11-26'])
   })
 
+  it('un feriado cierra su día y no el anterior (guardado a medianoche UTC, que en Uruguay es la víspera)', async () => {
+    prismaMock.nonWorkingDay.findMany.mockResolvedValue([{ date: new Date('2026-11-25T00:00:00.000Z') }])
+    const coverage = await loadLeaveCoverage('lic-1', NOW)
+    expect(coverage.series[0]!.occurrences.map((o) => o.ymd)).toContain('2026-11-24')
+  })
+
   it('licencia inexistente', async () => {
     prismaMock.medicalLeave.findUnique.mockResolvedValue(null)
     await expect(loadLeaveCoverage('nada')).rejects.toMatchObject({ statusCode: 404, code: 'LEAVE_NOT_FOUND' })

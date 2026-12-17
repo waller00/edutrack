@@ -81,6 +81,12 @@ describe('createGradeBookSubstitution', () => {
     expect(result).toMatchObject({ created: 2, skipped: 1 })
   })
 
+  it('un feriado cierra su día y no el anterior (guardado a medianoche UTC, que en Uruguay es la víspera)', async () => {
+    prismaMock.nonWorkingDay.findMany.mockResolvedValue([{ date: new Date('2026-11-20T00:00:00.000Z') }])
+    await createGradeBookSubstitution(INPUT)
+    expect(createMock.mock.calls.map(([p]) => p.occurrenceDate)).toEqual(['2026-11-17', '2026-11-19', '2026-11-24', '2026-11-26'])
+  })
+
   it('cualquier otro error corta', async () => {
     createMock.mockRejectedValue(new SubstitutionError('El docente suplente no existe o no está activo'))
     await expect(createGradeBookSubstitution(INPUT)).rejects.toThrow('no existe o no está activo')

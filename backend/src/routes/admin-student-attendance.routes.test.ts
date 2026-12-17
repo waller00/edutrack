@@ -25,7 +25,8 @@ vi.mock("../db/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../services/school-year-service.js", () => ({
   resolveSchoolYearIdForList: vi.fn().mockResolvedValue("sy-1"),
 }));
-vi.mock("../services/non-working-days.js", () => ({
+vi.mock("../services/non-working-days.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/non-working-days.js")>()),
   findNonWorkingDayForDate: vi.fn().mockResolvedValue(null),
 }));
 

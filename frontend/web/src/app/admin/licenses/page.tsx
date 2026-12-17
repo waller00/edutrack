@@ -17,12 +17,12 @@ import {
 import { formatValidationErrorFromApi } from '@/lib/api/validation-message'
 import { getAdminFlashMessageClass } from '@/lib/admin/ui-helpers'
 import { formatDateInUruguay, getTodayYmdInUruguay } from '@/lib/forms/datetime-uy'
-import DateField from '@/components/forms/DateField'
 import DateRangePicker from '@/components/forms/DateRangePicker'
 import { ChevronDown, Loader2, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { withSchoolYear } from '@/lib/admin/school-year-query'
 import ScrollRegion from '@/components/common/ScrollRegion'
 import ModuleHeader from '@/components/common/ModuleHeader'
+import NonWorkingDaysPanel from '@/components/admin/licenses/NonWorkingDaysPanel'
 import CoveragePanel from '@/components/admin/substitutions/CoveragePanel'
 
 type License = {
@@ -57,25 +57,10 @@ type User = {
   username?: string
 }
 
-type NonWorkingDay = {
-  id: string
-  date: string
-  type: 'HOLIDAY' | 'NON_WORKING_DAY'
-  reason: string
-  notes?: string | null
-}
-
 function datePartsToIsoUtcNoon(dateYmd: string): string {
   if (!dateYmd) return ''
   const day = dateYmd.includes('T') ? dateYmd.slice(0, 10) : dateYmd
   return new Date(`${day}T12:00:00.000Z`).toISOString()
-}
-
-function formatDateOnlyForDisplay(date: string): string {
-  const day = date.includes('T') ? date.slice(0, 10) : date
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day)
-  if (!match) return date
-  return `${match[3]}/${match[2]}/${match[1]}`
 }
 
 function yearRange(year: number) {
@@ -106,10 +91,8 @@ function LicensesPageContent() {
 
   const [activeSection, setActiveSection] = useState<'licenses' | 'non-working'>('licenses')
   const [licenses, setLicenses] = useState<License[]>([])
-  const [nonWorkingDays, setNonWorkingDays] = useState<NonWorkingDay[]>([])
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
-  const [loadingNonWorkingDays, setLoadingNonWorkingDays] = useState(true)
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<License | null>(null)
   /** Errores de validación/API solo dentro del modal de alta (no detrás del overlay). */
@@ -140,16 +123,6 @@ function LicensesPageContent() {
     notes: '',
   })
   const currentYear = new Date().getFullYear()
-  const [nonWorkingFilters, setNonWorkingFilters] = useState({
-    from: `${currentYear}-01-01`,
-    to: `${currentYear}-12-31`,
-  })
-  const [newNonWorkingDay, setNewNonWorkingDay] = useState({
-    date: '',
-    type: 'NON_WORKING_DAY' as NonWorkingDay['type'],
-    reason: '',
-    notes: '',
-  })
 
   const syCtx = useOptionalAdminSchoolYear()
   const schoolYearQuery = syCtx?.schoolYearQuery ?? ''
@@ -173,12 +146,10 @@ function LicensesPageContent() {
     void loadUsers()
   }, [])
 
-  // Recarga al cambiar el ciclo lectivo (selector global). Licencias se filtran por solapamiento
-  // de fechas con el ciclo; días no laborables por su schoolYearId.
+  // Recarga al cambiar el ciclo lectivo (selector global): las licencias se filtran por solapamiento
+  // de fechas con el ciclo.
   useEffect(() => {
-    setNonWorkingFilters(schoolYearDateRange)
     void loadLicenses()
-    void loadNonWorkingDays(schoolYearDateRange)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schoolYearQuery, schoolYearDateRange.from, schoolYearDateRange.to])
 
@@ -226,56 +197,6 @@ function LicensesPageContent() {
       )
     } catch (error) {
       console.error('Error cargando usuarios:', error)
-    }
-  }
-
-  async function loadNonWorkingDays(override?: typeof nonWorkingFilters) {
-    setLoadingNonWorkingDays(true)
-    try {
-      const qs = new URLSearchParams(override ?? nonWorkingFilters).toString()
-      const data = await api<{ data: NonWorkingDay[] }>(withSchoolYear(`/non-working-days?${qs}`, schoolYearQuery))
-      setNonWorkingDays(data.data)
-    } catch (error) {
-      console.error('Error cargando días no laborables:', error)
-    } finally {
-      setLoadingNonWorkingDays(false)
-    }
-  }
-
-  async function createNonWorkingDay() {
-    setMessage('')
-    if (!newNonWorkingDay.date || !newNonWorkingDay.reason.trim()) {
-      setMessage('❌ Completá fecha y motivo para marcar el día no laborable.')
-      return
-    }
-    try {
-      await api('/non-working-days', {
-        method: 'POST',
-        body: JSON.stringify({
-          date: newNonWorkingDay.date,
-          type: newNonWorkingDay.type,
-          reason: newNonWorkingDay.reason.trim(),
-          notes: newNonWorkingDay.notes.trim() || undefined,
-          // Lo asociamos al ciclo seleccionado para que aparezca bajo ese filtro.
-          schoolYearId: syCtx?.selectedId ?? syCtx?.activeId ?? undefined,
-        }),
-      })
-      setMessage('✅ Día no laborable guardado correctamente')
-      setNewNonWorkingDay({ date: '', type: 'NON_WORKING_DAY', reason: '', notes: '' })
-      await loadNonWorkingDays()
-    } catch (error: unknown) {
-      setMessage(formatValidationErrorFromApi(error) || '❌ Error al guardar día no laborable')
-    }
-  }
-
-  async function deleteNonWorkingDay(id: string) {
-    if (!confirm('¿Eliminar este día no laborable?')) return
-    try {
-      await api(`/non-working-days/${id}`, { method: 'DELETE' })
-      setMessage('✅ Día no laborable eliminado')
-      await loadNonWorkingDays()
-    } catch (error: any) {
-      setMessage(`❌ Error: ${error.message || 'No se pudo eliminar el día'}`)
     }
   }
 
@@ -560,28 +481,6 @@ function LicensesPageContent() {
     )
   }
 
-  function renderNonWorkingDayCard(day: NonWorkingDay) {
-    return (
-      <div key={day.id} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="font-medium text-gray-900">{formatDateOnlyForDisplay(day.date)}</div>
-            <div className="text-xs text-gray-500">{day.type === 'HOLIDAY' ? 'Feriado' : 'No laborable'}</div>
-          </div>
-          {canDelete && <button
-            type="button"
-            onClick={() => void deleteNonWorkingDay(day.id)}
-            className="shrink-0 text-sm font-medium text-red-700 hover:text-red-900"
-          >
-            Eliminar
-          </button>}
-        </div>
-        <div className="mt-2 text-sm text-gray-900">{day.reason}</div>
-        {day.notes ? <div className="mt-1 text-sm text-gray-600">{day.notes}</div> : null}
-      </div>
-    )
-  }
-
   return (
     <>
       <main className="responsive-page max-w-7xl space-y-5">
@@ -637,7 +536,7 @@ function LicensesPageContent() {
           </button>
         </div>
 
-        {message && !creating && !editing && (
+        {message && activeSection === 'licenses' && !creating && !editing && (
           <div
             className={`whitespace-pre-line p-4 border rounded ${getAdminFlashMessageClass(message)}`}
             role="alert"
@@ -647,133 +546,14 @@ function LicensesPageContent() {
         )}
 
         {activeSection === 'non-working' && (
-          <section className="space-y-4">
-            {canCreate && <details className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm sm:p-5">
-              <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold text-gray-900 [&::-webkit-details-marker]:hidden">
-                <Plus className="h-4 w-4 text-emerald-600" aria-hidden />Marcar feriado o día no laborable
-                <ChevronDown className="ml-auto h-4 w-4" aria-hidden />
-              </summary>
-              <div className="mt-4">
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
-                  <div>
-                    <label htmlFor="non-working-date" className="mb-2 block text-sm font-medium text-gray-700">Fecha</label>
-                    <DateField
-                      id="non-working-date"
-                      value={newNonWorkingDay.date}
-                      onChange={(v) => setNewNonWorkingDay({ ...newNonWorkingDay, date: v })}
-                      className="input-field"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="non-working-type" className="mb-2 block text-sm font-medium text-gray-700">Tipo</label>
-                    <select
-                      id="non-working-type"
-                      value={newNonWorkingDay.type}
-                      onChange={(e) => setNewNonWorkingDay({ ...newNonWorkingDay, type: e.target.value as NonWorkingDay['type'] })}
-                      className="select-field"
-                    >
-                      <option value="NON_WORKING_DAY">Día no laborable</option>
-                      <option value="HOLIDAY">Feriado</option>
-                    </select>
-                  </div>
-                  <div className="lg:col-span-2">
-                    <label htmlFor="non-working-reason" className="mb-2 block text-sm font-medium text-gray-700">Motivo</label>
-                    <input
-                      id="non-working-reason"
-                      type="text"
-                      value={newNonWorkingDay.reason}
-                      onChange={(e) => setNewNonWorkingDay({ ...newNonWorkingDay, reason: e.target.value })}
-                      className="input-field"
-                      placeholder="Ej: Feriado nacional"
-                    />
-                  </div>
-                  <div className="md:col-span-2 lg:col-span-3">
-                    <label htmlFor="non-working-notes" className="mb-2 block text-sm font-medium text-gray-700">Notas</label>
-                    <textarea
-                      id="non-working-notes"
-                      value={newNonWorkingDay.notes}
-                      onChange={(e) => setNewNonWorkingDay({ ...newNonWorkingDay, notes: e.target.value })}
-                      className="input-field"
-                      rows={2}
-                    />
-                  </div>
-                  <div className="flex items-end">
-                    <button type="button" onClick={() => void createNonWorkingDay()} className="btn-primary w-full sm:w-auto">
-                      Guardar día
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </details>}
-
-            <div className="rounded-xl border border-gray-100 bg-white shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-4 sm:px-5">
-                  <h2 className="text-lg font-semibold text-gray-900">Calendario no laborable</h2>
-                  <div className="w-full sm:max-w-sm">
-                    <DateRangePicker
-                      startDate={nonWorkingFilters.from}
-                      endDate={nonWorkingFilters.to}
-                      onChange={({ startDate, endDate }) => {
-                        const next = { from: startDate || schoolYearDateRange.from, to: endDate || schoolYearDateRange.to }
-                        setNonWorkingFilters(next)
-                        void loadNonWorkingDays(next)
-                      }}
-                    />
-                  </div>
-              </div>
-              <ScrollRegion label="Tabla de licencias" className="hidden overflow-x-auto sm:block">
-                <table className="w-full min-w-[720px] table-fixed divide-y divide-gray-200">
-                  <colgroup>
-                    <col className="w-[14%]" />
-                    <col className="w-[16%]" />
-                    <col className="w-[30%]" />
-                    <col className="w-[28%]" />
-                    <col className="w-[12%]" />
-                  </colgroup>
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-4 py-2.5 text-left text-xs font-medium uppercase text-gray-500">Fecha</th>
-                      <th className="px-4 py-2.5 text-left text-xs font-medium uppercase text-gray-500">Tipo</th>
-                      <th className="px-4 py-2.5 text-left text-xs font-medium uppercase text-gray-500">Motivo</th>
-                      <th className="px-4 py-2.5 text-left text-xs font-medium uppercase text-gray-500">Notas</th>
-                      <th className="px-4 py-2.5 text-left text-xs font-medium uppercase text-gray-500">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-200 bg-white">
-                    {loadingNonWorkingDays ? (
-                      <tr><td colSpan={5} className="px-4 py-5 text-center text-gray-500">Cargando…</td></tr>
-                    ) : nonWorkingDays.length === 0 ? (
-                      <tr><td colSpan={5} className="px-4 py-5 text-center text-gray-500">No hay días marcados</td></tr>
-                    ) : (
-                      nonWorkingDays.map((day) => (
-                        <tr key={day.id}>
-                          <td className="px-6 py-4 text-sm text-gray-900">{formatDateOnlyForDisplay(day.date)}</td>
-                          <td className="px-6 py-4 text-sm text-gray-900">{day.type === 'HOLIDAY' ? 'Feriado' : 'No laborable'}</td>
-                          <td className="px-6 py-4 text-sm text-gray-900">{day.reason}</td>
-                          <td className="px-6 py-4 text-sm text-gray-600">{day.notes || '-'}</td>
-                          <td className="px-6 py-4 text-sm">
-                            {canDelete && <button type="button" onClick={() => void deleteNonWorkingDay(day.id)} className="font-medium text-red-700 hover:text-red-900">
-                              Eliminar
-                            </button>}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </ScrollRegion>
-
-              <div className="space-y-3 p-4 sm:hidden">
-                {loadingNonWorkingDays ? (
-                  <div className="py-5 text-center text-sm text-gray-500">Cargando…</div>
-                ) : nonWorkingDays.length === 0 ? (
-                  <div className="py-5 text-center text-sm text-gray-500">No hay días marcados</div>
-                ) : (
-                  nonWorkingDays.map(renderNonWorkingDayCard)
-                )}
-              </div>
-            </div>
-          </section>
+          <NonWorkingDaysPanel
+            canCreate={canCreate}
+            canUpdate={canUpdate}
+            canDelete={canDelete}
+            schoolYearPeriod={schoolYearDateRange}
+            schoolYearQuery={schoolYearQuery}
+            schoolYearId={selectedSchoolYearId}
+          />
         )}
 
         {activeSection === 'licenses' && (

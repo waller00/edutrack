@@ -3,6 +3,7 @@ import { prisma } from '../db/prisma.js'
 import { expandRecurringEvent } from '../events/events-query.js'
 import { resolveMoodleAcademicScope } from '../integrations/moodle/scope.js'
 import { occurrenceYmdOf } from './events/occurrence-instant.js'
+import { loadNonWorkingYmds } from './non-working-days.js'
 import { createSubstitution, SubstitutionError } from './substitutions.js'
 
 /**
@@ -44,7 +45,7 @@ function assertRange(from: string, to: string) {
 
 /** Las clases del titular de la libreta, con su día civil, dentro del período (sin feriados). */
 async function titularOccurrences(book: { scopeKey: string; schoolYearId: string; courseOfferingId: string; subjectId: string; teacherUserId: string }, from: string, to: string) {
-  const [events, closed] = await Promise.all([
+  const [events, closedDays] = await Promise.all([
     prisma.event.findMany({
       where: {
         schoolYearId: book.schoolYearId,
@@ -57,12 +58,8 @@ async function titularOccurrences(book: { scopeKey: string; schoolYearId: string
       },
       include: { childEvents: true },
     }),
-    prisma.nonWorkingDay.findMany({
-      where: { date: { gte: new Date(`${from}T00:00:00.000Z`), lte: new Date(`${to}T23:59:59.999Z`) } },
-      select: { date: true },
-    }),
+    loadNonWorkingYmds(from, to),
   ])
-  const closedDays = new Set(closed.flatMap((d) => [d.date.toISOString().slice(0, 10), occurrenceYmdOf(d.date)]))
   const occurrences: Array<{ eventId: string; ymd: string }> = []
   for (const event of events) {
     // Otro grupo de la misma oferta (otra orientación) no es esta libreta.
