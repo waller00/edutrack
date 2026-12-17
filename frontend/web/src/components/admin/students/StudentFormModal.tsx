@@ -26,6 +26,8 @@ type Props = {
   form: StudentFormState
   courses: CourseOpt[]
   orientations: OrientationOpt[]
+  /** De qué ciclo es la matrícula que se edita; sólo con «Todos los ciclos», donde puede ser cualquiera. */
+  yearLabel?: string | null
   saving: boolean
   moodlePending: boolean
   message: string
@@ -50,6 +52,7 @@ export default function StudentFormModal({
   form,
   courses,
   orientations,
+  yearLabel,
   saving,
   moodlePending,
   message,
@@ -443,6 +446,7 @@ export default function StudentFormModal({
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-gray-100 px-4 py-3 sm:px-5">
           <h2 id="student-modal-title" className="break-words text-lg font-semibold text-gray-900">
             {isEdit ? fullName || 'Editar estudiante' : 'Nuevo estudiante'}
+            {yearLabel && <span className="block text-sm font-normal text-gray-600">{yearLabel}</span>}
           </h2>
           <button
             type="button"

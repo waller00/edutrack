@@ -143,6 +143,7 @@ beforeEach(() => {
   prismaMock.user.findFirst.mockResolvedValue(null);
   prismaMock.studentTuitionMonth.findMany.mockResolvedValue([]);
   prismaMock.studentEnrollment.findUnique.mockResolvedValue(null);
+  prismaMock.studentEnrollment.findMany.mockResolvedValue([]);
   prismaMock.studentEnrollment.upsert.mockResolvedValue({});
   prismaMock.courseOffering.findUnique.mockResolvedValue(null);
   prismaMock.courseOrientation.findFirst.mockResolvedValue(null);
@@ -613,6 +614,127 @@ describe('trayectoria del estudiante', () => {
       .send({ academicResult: 'SE_FUE_DE_VIAJE' })
 
     expect(res.status).toBe(400)
+  })
+})
+
+describe('la matrícula que se edita', () => {
+  const COURSE_ID = '66666666-6666-4666-8666-666666666666'
+  const ORIENTATION_ID = '99999999-9999-4999-8999-999999999999'
+  const SY_2025 = '22222222-2222-4222-8222-222222222222'
+  const enrollment = (over: object = {}) => ({
+    id: 'en-1',
+    schoolYearId: 'sy-1',
+    courseOfferingId: 'off-1',
+    orientationId: ORIENTATION_ID,
+    enrollmentStatus: 'ACTIVE',
+    courseOffering: { id: 'off-1', courseId: COURSE_ID, course: { id: COURSE_ID, name: '4.º EMS', code: '4' } },
+    ...over,
+  })
+  const put = (body: object) =>
+    request(app()).put(`/admin/students/${STUDENT_ID}`).set('Authorization', `Bearer ${tok('DIRECCION', 'dir-1')}`).send(body)
+  const upserted = () => prismaMock.studentEnrollment.upsert.mock.calls[0]?.[0]
+
+  beforeEach(() => {
+    prismaMock.course.findUnique.mockResolvedValue({ id: COURSE_ID })
+    prismaMock.courseOffering.findUnique.mockResolvedValue({ courseId: COURSE_ID })
+    prismaMock.courseOrientation.findFirst.mockResolvedValue({ id: 'co-1' })
+  })
+
+  it('la ficha trae la orientación: sin ella, guardar un teléfono la borraba', async () => {
+    prismaMock.student.findUnique.mockResolvedValue(studentRow({ enrollments: [enrollment()] }))
+    const res = await request(app()).get(`/admin/students/${STUDENT_ID}`).set('Authorization', `Bearer ${tok('DIRECCION', 'dir-1')}`)
+    expect(res.body.orientationId).toBe(ORIENTATION_ID)
+    expect(res.body.schoolYearId).toBe('sy-1')
+  })
+
+  it('el alta guarda la orientación elegida, con su vínculo a los eventos', async () => {
+    const res = await request(app())
+      .post('/admin/students')
+      .set('Authorization', `Bearer ${tok()}`)
+      .send({ ...VALID_CREATE, courseId: COURSE_ID, orientationId: ORIENTATION_ID })
+
+    expect(res.status).toBe(201)
+    expect(prismaMock.studentEnrollment.create.mock.calls[0][0].data).toMatchObject({
+      courseOfferingId: 'off-1',
+      orientationId: ORIENTATION_ID,
+      courseOrientationId: 'co-1',
+    })
+  })
+
+  it('sin orientación, el alta queda en tronco común', async () => {
+    await request(app())
+      .post('/admin/students')
+      .set('Authorization', `Bearer ${tok()}`)
+      .send({ ...VALID_CREATE, courseId: COURSE_ID, orientationId: null })
+    expect(prismaMock.studentEnrollment.create.mock.calls[0][0].data).toMatchObject({ orientationId: null, courseOrientationId: null })
+    expect(prismaMock.courseOrientation.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('cambia y saca la orientación de la matrícula', async () => {
+    prismaMock.studentEnrollment.findUnique.mockResolvedValue(enrollment())
+    await put({ orientationId: ORIENTATION_ID })
+    expect(upserted().update).toMatchObject({ orientationId: ORIENTATION_ID, courseOrientationId: 'co-1' })
+
+    prismaMock.studentEnrollment.upsert.mockClear()
+    await put({ orientationId: null })
+    expect(upserted().update).toMatchObject({ orientationId: null, courseOrientationId: null })
+  })
+
+  it('vacía el fallo y la baja cargados por error', async () => {
+    prismaMock.studentEnrollment.findUnique.mockResolvedValue(enrollment())
+    const res = await put({ academicResult: null, withdrawnAt: '', withdrawalAcademicYear: null })
+    expect(res.status).toBe(200)
+    expect(upserted().update).toMatchObject({ academicResult: null, withdrawnAt: null, withdrawalAcademicYear: null })
+  })
+
+  it('lo que no se manda no se toca', async () => {
+    prismaMock.studentEnrollment.findUnique.mockResolvedValue(enrollment())
+    await put({ apeReferred: true })
+    expect(upserted().update).toEqual({ courseOfferingId: 'off-1', apeReferred: true })
+  })
+
+  it('sin decir el ciclo, a quien egresó no lo vuelve a matricular en el año en curso', async () => {
+    prismaMock.studentEnrollment.findMany.mockResolvedValue([{ schoolYearId: SY_2025 }])
+    await put({ address: 'Calle nueva 123', courseId: COURSE_ID })
+    expect(upserted().where.studentId_schoolYearId).toEqual({ studentId: STUDENT_ID, schoolYearId: SY_2025 })
+  })
+
+  it('sin decir el ciclo, quien tiene matrícula este año se edita en éste, y quien no tiene ninguna se matricula en éste', async () => {
+    for (const rows of [[{ schoolYearId: 'sy-1' }, { schoolYearId: SY_2025 }], []]) {
+      prismaMock.studentEnrollment.upsert.mockClear()
+      prismaMock.studentEnrollment.findMany.mockResolvedValue(rows)
+      await put({ courseId: COURSE_ID })
+      expect(upserted().where.studentId_schoolYearId.schoolYearId).toBe('sy-1')
+    }
+  })
+
+  it('con el ciclo dicho, se edita ése', async () => {
+    await put({ courseId: COURSE_ID, schoolYearId: SY_2025 })
+    expect(upserted().where.studentId_schoolYearId.schoolYearId).toBe(SY_2025)
+    expect(prismaMock.studentEnrollment.findMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('buscar en la lista', () => {
+  const OTHER_ID = '33333333-3333-4333-8333-333333333333'
+
+  it('nombre y apellido juntos, sin tildes o la cédula con puntos', async () => {
+    for (const q of ['Ana Díaz', 'diaz', 'Díaz, Ana', '5.123.456-1']) {
+      prismaMock.student.count.mockResolvedValue(1)
+      prismaMock.student.findMany.mockReset()
+      prismaMock.student.findMany
+        .mockResolvedValueOnce([
+          { id: STUDENT_ID, firstName: 'Ana', lastName: 'Díaz', documentId: '51234561' },
+          { id: OTHER_ID, firstName: 'Beto', lastName: 'Gómez', documentId: '49999999' },
+        ])
+        .mockResolvedValue([])
+      const res = await request(app())
+        .get(`/admin/students?q=${encodeURIComponent(q)}`)
+        .set('Authorization', `Bearer ${tok('DIRECCION', 'dir-1')}`)
+
+      expect(res.status, q).toBe(200)
+      expect(prismaMock.student.findMany.mock.calls[1][0].where.AND[0], q).toEqual({ id: { in: [STUDENT_ID] } })
+    }
   })
 })
 

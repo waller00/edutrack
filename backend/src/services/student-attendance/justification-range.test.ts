@@ -21,8 +21,8 @@ import {
   rangeMatchesSearch,
   revokeJustificationRange,
   searchJustifiableStudents,
-  studentMatchesSearch,
 } from './justification-range.js'
+import { studentMatchesSearch } from '../student-search.js'
 
 const EBI_ENROLLMENT = { schoolYearId: 'sy-1', courseOffering: { course: { level: 'EBI' } } }
 const BASE = { studentId: 'st-1', fromYmd: '2026-10-05', toYmd: '2026-10-07', reason: 'Viaje familiar', actorUserId: 'adscripta-1' }

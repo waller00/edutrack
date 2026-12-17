@@ -59,6 +59,8 @@ export default function AdminStudentsPage() {
   const [courses, setCourses] = useState<CourseOpt[]>([])
   const [filterOrientations, setFilterOrientations] = useState<OrientationOpt[]>([])
   const [modalOrientations, setModalOrientations] = useState<OrientationOpt[]>([])
+  /** Los cursos del ciclo de la ficha, si no es el de la lista; `null` si es el mismo. */
+  const [modalCourses, setModalCourses] = useState<CourseOpt[] | null>(null)
   const [list, setList] = useState<StudentListResponse>({
     total: 0,
     page: 1,
@@ -77,6 +79,12 @@ export default function AdminStudentsPage() {
   const [usernameTouched, setUsernameTouched] = useState(false)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [msg, setMsg] = useState('')
+
+  // La ficha edita la matrícula que se abrió: con «Todos los ciclos» es la de esa fila, y sus cursos
+  // y orientaciones son los de ese ciclo.
+  const editedYearId = modal === 'edit' ? form.schoolYearId ?? null : null
+  const modalCatalogQuery = editedYearId ? `schoolYearId=${encodeURIComponent(editedYearId)}` : coursePickerQuery
+  const editedYear = allYears ? syCtx?.years.find((year) => year.id === editedYearId) : undefined
 
   // La búsqueda se aplica sola tras una pausa; el resto de los filtros, al instante.
   const debouncedQ = useDebouncedValue(filters.draftQ, 350)
@@ -101,18 +109,16 @@ export default function AdminStudentsPage() {
   }, [coursePickerQuery])
 
   const loadOrientations = useCallback(
-    async (courseId: string): Promise<OrientationOpt[]> => {
+    async (courseId: string, yearQuery: string): Promise<OrientationOpt[]> => {
       if (!courseId) return []
       try {
-        const rows = await api<OrientationOpt[]>(
-          withSchoolYear(`/courses/${courseId}/orientations`, coursePickerQuery),
-        )
+        const rows = await api<OrientationOpt[]>(withSchoolYear(`/courses/${courseId}/orientations`, yearQuery))
         return Array.isArray(rows) ? rows : []
       } catch {
         return []
       }
     },
-    [coursePickerQuery],
+    [],
   )
 
   const loadList = useCallback(async () => {
@@ -162,16 +168,27 @@ export default function AdminStudentsPage() {
   useEffect(() => {
     let current = true
     setFilterOrientations([])
-    void loadOrientations(filters.courseId).then((rows) => { if (current) setFilterOrientations(rows) })
+    void loadOrientations(filters.courseId, coursePickerQuery).then((rows) => { if (current) setFilterOrientations(rows) })
     return () => { current = false }
-  }, [filters.courseId, loadOrientations])
+  }, [filters.courseId, loadOrientations, coursePickerQuery])
 
   useEffect(() => {
     let current = true
     setModalOrientations([])
-    void loadOrientations(form.courseId ?? '').then((rows) => { if (current) setModalOrientations(rows) })
+    void loadOrientations(form.courseId ?? '', modalCatalogQuery).then((rows) => { if (current) setModalOrientations(rows) })
     return () => { current = false }
-  }, [form.courseId, loadOrientations])
+  }, [form.courseId, loadOrientations, modalCatalogQuery])
+
+  useEffect(() => {
+    setModalCourses(null)
+    if (modalCatalogQuery === coursePickerQuery) return
+    let current = true
+    api<CourseOpt[]>(withSchoolYear('/courses', modalCatalogQuery))
+      .then((rows) => { if (current && Array.isArray(rows)) setModalCourses(rows) })
+      // Sin ese catálogo quedan los cursos de la lista: la ficha se puede guardar igual.
+      .catch(() => undefined)
+    return () => { current = false }
+  }, [modalCatalogQuery, coursePickerQuery])
 
   useEffect(() => {
     void loadList()
@@ -204,7 +221,10 @@ export default function AdminStudentsPage() {
     setModal('edit')
     try {
       const detail = await api<StudentDetail>(
-        withSchoolYear(`/admin/students/${row.studentId}`, schoolYearQuery),
+        withSchoolYear(
+          `/admin/students/${row.studentId}`,
+          row.schoolYearId ? `schoolYearId=${encodeURIComponent(row.schoolYearId)}` : schoolYearQuery,
+        ),
       )
       const { course: _course, ...rest } = detail
       void _course
@@ -222,6 +242,7 @@ export default function AdminStudentsPage() {
   async function save() {
     setSaving(true)
     setMsg('')
+    const withdrawn = form.enrollmentStatus !== 'ACTIVE'
     try {
       const body: Record<string, unknown> = {
         firstName: form.firstName.trim(),
@@ -242,11 +263,15 @@ export default function AdminStudentsPage() {
         enrollmentStatus: form.enrollmentStatus,
         academicResult: form.academicResult || null,
         apeReferred: form.apeReferred ?? false,
-        withdrawnAt: form.withdrawnAt ? `${ymd(form.withdrawnAt)}T12:00:00.000Z` : null,
-        withdrawalAcademicYear: form.withdrawalAcademicYear ?? null,
+        // Activo no tiene baja: la ficha esconde esos dos datos, y volver a activarlo los borra.
+        withdrawnAt: withdrawn && form.withdrawnAt ? `${ymd(form.withdrawnAt)}T12:00:00.000Z` : null,
+        withdrawalAcademicYear: withdrawn ? form.withdrawalAcademicYear ?? null : null,
         internalNotes: form.internalNotes?.trim() || null,
       }
-      if (syCtx && !syCtx.allYears && selectedSchoolYearId) body.schoolYearId = selectedSchoolYearId
+      // Se guarda en el ciclo de la matrícula que se está viendo. Con «Todos los ciclos» no se mandaba
+      // ninguno, y corregirle un dato a un egresado lo volvía a matricular en el año en curso.
+      const yearId = editedYearId ?? (allYears ? null : selectedSchoolYearId)
+      if (yearId) body.schoolYearId = yearId
 
       if (modal === 'create') {
         await api<StudentDetail>('/admin/students', { method: 'POST', body: JSON.stringify(body) })
@@ -402,8 +427,9 @@ export default function AdminStudentsPage() {
           <StudentFormModal
             mode={modal}
             form={form}
-            courses={courses}
+            courses={modalCourses ?? courses}
             orientations={modalOrientations}
+            yearLabel={editedYear ? `Matrícula del ciclo ${editedYear.code}` : null}
             saving={saving}
             moodlePending={resendingId === form.id}
             message={msg}

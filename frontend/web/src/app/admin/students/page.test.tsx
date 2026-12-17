@@ -354,6 +354,71 @@ describe('AdminStudentsPage', () => {
     expect(body).not.toHaveProperty('tuitionMonths')
   })
 
+  it('con «Todos los ciclos», abre y guarda la matrícula de esa fila, con los cursos de ese ciclo', async () => {
+    mockedYear.mockReturnValue({
+      ...yearContext,
+      years: [...yearContext.years, { ...yearContext.years[0], id: 'y0', code: 2025, label: 'Ciclo 2025', status: 'CLOSED' }],
+      allYears: true, selectedId: null, schoolYearQuery: 'allYears=1',
+    })
+    const row = { ...student, id: 's1:e0', enrollmentId: 'e0', schoolYearId: 'y0', schoolYearCode: 2025, enrollmentStatus: 'GRADUATED' }
+    mockRows([row])
+    const base = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation(async (url, init) => {
+      if (!init?.method && url.startsWith('/admin/students/s1')) {
+        return { ...emptyStudentDraft(), ...row, id: 's1', documentId: '51234561', orientationId: 'ori1' } as never
+      }
+      return base(url, init)
+    })
+    render(<AdminStudentsPage />)
+    const table = await screen.findByRole('table')
+    await waitFor(() => expect(within(table).getByText('García, Ana')).toBeInTheDocument())
+    fireEvent.click(within(table).getByRole('button', { name: 'Ver ficha de Ana García' }))
+    await screen.findByDisplayValue('Ana')
+    expect(mockedApi).toHaveBeenCalledWith('/admin/students/s1?schoolYearId=y0')
+    expect(screen.getByText('Matrícula del ciclo 2025')).toBeInTheDocument()
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/courses?schoolYearId=y0'))
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith('/courses/c1/orientations?schoolYearId=y0'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => expect(mockedApi.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const body = JSON.parse(mockedApi.mock.calls.find(([, init]) => init?.method === 'PUT')![1]!.body as string)
+    expect(body).toMatchObject({ schoolYearId: 'y0', orientationId: 'ori1', enrollmentStatus: 'GRADUATED' })
+  })
+
+  it('con «Todos los ciclos», el alta nueva no arrastra el ciclo de la última ficha', async () => {
+    mockedYear.mockReturnValue({ ...yearContext, allYears: true, selectedId: null, schoolYearQuery: 'allYears=1' })
+    mockRows([{ ...student, schoolYearId: 'y0' }])
+    render(<AdminStudentsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Nuevo estudiante' }))
+    fireEvent.change(screen.getByLabelText(/^Nombre/), { target: { value: 'Beto' } })
+    fireEvent.change(screen.getByLabelText(/^Apellido/), { target: { value: 'Gómez' } })
+    fireEvent.change(screen.getByLabelText(/^Cédula/), { target: { value: '5.123.456-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => expect(mockedApi.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true))
+    const body = JSON.parse(mockedApi.mock.calls.find(([, init]) => init?.method === 'POST')![1]!.body as string)
+    expect(body).not.toHaveProperty('schoolYearId')
+  })
+
+  it('volver a activar a un estudiante le saca la baja', async () => {
+    mockedYear.mockReturnValue(yearContext)
+    const row = { ...student, schoolYearId: 'y1', enrollmentStatus: 'WITHDRAWN', withdrawnAt: '2026-08-01T12:00:00.000Z', withdrawalAcademicYear: 2026 }
+    mockRows([row])
+    const base = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation(async (url, init) => {
+      if (!init?.method && url.startsWith('/admin/students/s1')) return { ...emptyStudentDraft(), ...row, documentId: '51234561' } as never
+      return base(url, init)
+    })
+    render(<AdminStudentsPage />)
+    const table = await screen.findByRole('table')
+    await waitFor(() => expect(within(table).getByText('García, Ana')).toBeInTheDocument())
+    fireEvent.click(within(table).getByRole('button', { name: 'Ver ficha de Ana García' }))
+    await screen.findByDisplayValue('Ana')
+    fireEvent.change(screen.getByLabelText(/^Estado de matrícula/), { target: { value: 'ACTIVE' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => expect(mockedApi.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const body = JSON.parse(mockedApi.mock.calls.find(([, init]) => init?.method === 'PUT')![1]!.body as string)
+    expect(body).toMatchObject({ enrollmentStatus: 'ACTIVE', withdrawnAt: null, withdrawalAcademicYear: null })
+  })
 
   it('vuelve a la primera página cuando cambia el ciclo lectivo', async () => {
     mockedYear.mockReturnValue(yearContext)

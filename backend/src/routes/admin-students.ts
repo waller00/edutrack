@@ -22,6 +22,7 @@ import {
   validateStudentPhoto,
 } from '../services/student-photo.js'
 import { pendingResolvedAt } from '../services/student-indicators/subjects-ape.js'
+import { studentMatchesSearch } from '../services/student-search.js'
 import { userPermissionScope } from '../middlewares/auth.js'
 import { recordAuditEvent } from '../services/audit-log.js'
 import { compareCodeUnits } from '../lib/strings.js'
@@ -238,17 +239,15 @@ const studentWriteBaseSchema = z.object({
   healthCardExpiresAt: clearableDateString,
   liceoAccessNotes: clearableTrimmed(8000),
   enrollmentStatus: enrollmentStatusZ.optional(),
-  /// Cómo cerró el año. Se completa al cerrar el ciclo, no al dar de alta.
+  /// Cómo cerró el año. Se completa al cerrar el ciclo, no al dar de alta. Vacío lo borra, igual
+  /// que la baja: cargados por error, no había forma de sacarlos.
   academicResult: z.preprocess(
-    (v) => (v === null || v === '' ? undefined : v),
+    clearableEmpty,
     z.enum(['PROMOTED', 'PROMOTED_WITH_PENDING', 'REPEATED', 'PENDING_APE']).nullable().optional(),
   ),
   apeReferred: z.boolean().optional(),
-  withdrawnAt: optionalDateString,
-  withdrawalAcademicYear: z.preprocess(
-    (v) => (v === null || v === '' ? undefined : v),
-    z.number().int().min(1980).max(2100).optional(),
-  ),
+  withdrawnAt: clearableDateString,
+  withdrawalAcademicYear: z.preprocess(clearableEmpty, z.number().int().min(1980).max(2100).nullable().optional()),
   internalNotes: clearableTrimmed(8000),
 })
 
@@ -270,6 +269,51 @@ const studentUpdateSchema = studentWriteBaseSchema.partial().extend({
   tuitionYears: z.array(tuitionYearRowSchema).max(80).optional(),
   tuitionMonths: z.array(tuitionMonthRowSchema).max(240).optional(),
 })
+
+/**
+ * El ciclo de la matrícula que se edita. Sin decirlo es el activo, salvo para quien tiene matrícula
+ * en otros años y ninguna en el activo (egresó, se fue): corregirle un dato lo volvía a matricular
+ * en el año en curso. De ése se edita la última, que es la que muestra la ficha sin ciclo elegido.
+ */
+async function enrollmentYearFor(studentId: string, requested: string | undefined): Promise<string | null> {
+  if (requested) return requested
+  const activeId = await getActiveSchoolYearId(prisma)
+  const enrollments = await prisma.studentEnrollment.findMany({
+    where: { studentId },
+    select: { schoolYearId: true },
+    orderBy: { createdAt: 'desc' },
+  })
+  if (enrollments.length === 0 || enrollments.some((row) => row.schoolYearId === activeId)) return activeId
+  return enrollments[0].schoolYearId
+}
+
+/**
+ * La orientación de una matrícula, con su `courseOrientationId`: se deriva de (curso, orientación,
+ * ciclo) y es el vínculo que usan los eventos y la lista de cada clase. `null` es tronco común.
+ */
+async function enrollmentOrientation(
+  tx: Prisma.TransactionClient,
+  enrollment: { orientationId: string | null; courseOfferingId: string; schoolYearId: string },
+): Promise<{ orientationId: string | null; courseOrientationId: string | null }> {
+  const { orientationId, courseOfferingId, schoolYearId } = enrollment
+  if (orientationId === null) return { orientationId: null, courseOrientationId: null }
+  const offering = await tx.courseOffering.findUnique({ where: { id: courseOfferingId }, select: { courseId: true } })
+  const link = offering
+    ? await tx.courseOrientation.findFirst({
+        where: { courseId: offering.courseId, orientationId, OR: [{ schoolYearId }, { schoolYearId: null }] },
+        select: { id: true },
+      })
+    : null
+  return { orientationId, courseOrientationId: link?.id ?? null }
+}
+
+/** Los estudiantes que coinciden con lo escrito en el buscador (`studentMatchesSearch`). */
+async function studentIdsMatching(q: string): Promise<string[]> {
+  const students = await prisma.student.findMany({
+    select: { id: true, firstName: true, lastName: true, documentId: true },
+  })
+  return students.filter((student) => studentMatchesSearch(student, q)).map((student) => student.id)
+}
 
 type TuitionMonthDbRow = {
   id: string
@@ -463,6 +507,7 @@ function serializeStudentDetail(row: {
   courseId: string | null
   courseOfferingId?: string | null
   course: { id: string; name: string; code: string | null } | null
+  orientationId: string | null
   contactPhone: string | null
   tutorPhone: string | null
   username: string | null
@@ -515,6 +560,8 @@ function serializeStudentDetail(row: {
     courseId: row.courseId,
     courseOfferingId: row.courseOfferingId ?? null,
     course: row.course,
+    // La pantalla la manda de vuelta al guardar: sin traerla, editar un teléfono la borraba.
+    orientationId: row.orientationId ?? null,
     contactPhone: row.contactPhone,
     tutorPhone: row.tutorPhone,
     username: row.username,
@@ -609,13 +656,7 @@ r.get('/', async (req, res) => {
     const enrollmentWhere: any = {}
     const studentWhereForEnrollment: any = {}
     if (q) {
-      const qWhere = {
-        OR: [
-          { firstName: { contains: q, mode: 'insensitive' } },
-          { lastName: { contains: q, mode: 'insensitive' } },
-          { documentId: { contains: q, mode: 'insensitive' } },
-        ],
-      }
+      const qWhere = { id: { in: await studentIdsMatching(q) } }
       and.push(qWhere)
       studentWhereForEnrollment.AND = [...(studentWhereForEnrollment.AND ?? []), qWhere]
     }
@@ -942,6 +983,7 @@ r.get('/:id', async (req, res) => {
       courseId: courseOffering?.courseId ?? null,
       courseOfferingId: courseOffering?.id ?? null,
       course: courseOffering?.course ?? null,
+      orientationId: enrollment?.orientationId ?? null,
       enrollmentStatus: enrollment?.enrollmentStatus ?? 'ACTIVE',
       academicResult: enrollment?.academicResult ?? null,
       apeReferred: enrollment?.apeReferred ?? false,
@@ -1042,6 +1084,11 @@ r.post('/', async (req, res) => {
           studentId: s.id,
           schoolYearId: resolvedSchoolYearId,
           courseOfferingId: resolvedCourseOfferingId,
+          ...(await enrollmentOrientation(tx, {
+            orientationId: body.orientationId ?? null,
+            courseOfferingId: resolvedCourseOfferingId,
+            schoolYearId: resolvedSchoolYearId,
+          })),
           enrollmentStatus: (body.enrollmentStatus ?? 'ACTIVE') as StudentEnrollmentStatus,
           academicResult: body.academicResult ?? null,
           apeReferred: body.apeReferred ?? false,
@@ -1116,6 +1163,7 @@ r.post('/', async (req, res) => {
       courseId: courseOffering?.courseId ?? null,
       courseOfferingId: courseOffering?.id ?? null,
       course: courseOffering?.course ?? null,
+      orientationId: enrollment?.orientationId ?? null,
       enrollmentStatus: enrollment?.enrollmentStatus ?? (body.enrollmentStatus ?? 'ACTIVE'),
       academicResult: enrollment?.academicResult ?? body.academicResult ?? null,
       apeReferred: enrollment?.apeReferred ?? body.apeReferred ?? false,
@@ -1486,9 +1534,7 @@ r.put('/:id', async (req: any, res) => {
     if (body.firstName !== undefined) data.firstName = body.firstName
     if (body.lastName !== undefined) data.lastName = body.lastName
     if (body.documentId !== undefined) data.documentId = body.documentId ?? null
-    const targetSchoolYearId =
-      body.schoolYearId ??
-      (await getActiveSchoolYearId(prisma))
+    const targetSchoolYearId = await enrollmentYearFor(id, body.schoolYearId)
     if (body.courseId !== undefined) {
       if (body.courseId && targetSchoolYearId) {
         const offering = await assertCourseOfferedInSchoolYear(prisma, body.courseId, targetSchoolYearId)
@@ -1535,30 +1581,14 @@ r.put('/:id', async (req: any, res) => {
         : null
       const finalCourseOfferingId =
         nextCourseOfferingId !== undefined ? nextCourseOfferingId : currentEnrollment?.courseOfferingId
-      // `courseOrientationId` se deriva de (curso, orientación, ciclo): es el vínculo que ya
-      // usan los eventos y la resolución de cohorte del pase de lista.
-      let orientationPatch: Record<string, unknown> = {}
-      if (body.orientationId !== undefined && targetSchoolYearId && finalCourseOfferingId) {
-        if (body.orientationId === null) {
-          orientationPatch = { orientationId: null, courseOrientationId: null }
-        } else {
-          const offering = await (tx as any).courseOffering.findUnique({
-            where: { id: finalCourseOfferingId },
-            select: { courseId: true },
-          })
-          const link = offering
-            ? await (tx as any).courseOrientation.findFirst({
-                where: {
-                  courseId: offering.courseId,
-                  orientationId: body.orientationId,
-                  OR: [{ schoolYearId: targetSchoolYearId }, { schoolYearId: null }],
-                },
-                select: { id: true },
-              })
-            : null
-          orientationPatch = { orientationId: body.orientationId, courseOrientationId: link?.id ?? null }
-        }
-      }
+      const orientationPatch =
+        body.orientationId !== undefined && targetSchoolYearId && finalCourseOfferingId
+          ? await enrollmentOrientation(tx, {
+              orientationId: body.orientationId,
+              courseOfferingId: finalCourseOfferingId,
+              schoolYearId: targetSchoolYearId,
+            })
+          : {}
       // También se actualiza cuando no hay oferta pero SÍ matrícula previa: sin esto, editar el
       // resultado del año o la derivación a APE de un alumno sin curso asignado se perdía en
       // silencio. Crear sigue exigiendo oferta, porque la matrícula no existe sin curso.
@@ -1666,6 +1696,7 @@ r.put('/:id', async (req: any, res) => {
       courseId: courseOffering?.courseId ?? null,
       courseOfferingId: courseOffering?.id ?? null,
       course: courseOffering?.course ?? null,
+      orientationId: enrollment?.orientationId ?? null,
       enrollmentStatus: enrollment?.enrollmentStatus ?? body.enrollmentStatus ?? 'ACTIVE',
       academicResult: enrollment?.academicResult ?? body.academicResult ?? null,
       apeReferred: enrollment?.apeReferred ?? body.apeReferred ?? false,

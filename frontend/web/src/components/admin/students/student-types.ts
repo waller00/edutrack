@@ -79,6 +79,8 @@ export type StudentDetail = {
   courseId: string | null
   course: { id: string; name: string; code: string | null } | null
   orientationId?: string | null
+  /** El ciclo de la matrícula que se muestra; `null` si no tiene ninguna. */
+  schoolYearId?: string | null
   contactPhone: string | null
   tutorPhone: string | null
   username: string | null

@@ -3,6 +3,7 @@ import { prisma } from '../../db/prisma.js'
 import { isYmdDateString } from '../../config/app-timezone.js'
 import { foldForSearch } from '../../lib/strings.js'
 import { recordAuditEventNow } from '../audit-log.js'
+import { matchesEveryWord, studentMatchesSearch, type SearchableStudent } from '../student-search.js'
 import { justifyEntryTx } from './justify.js'
 import { RollCallError } from './roll-call.js'
 
@@ -136,30 +137,7 @@ export async function revokeJustificationRange(input: { rangeId: string; actorUs
   return updated
 }
 
-type SearchableStudent = { firstName: string; lastName: string; documentId: string | null }
-
-/**
- * ¿Están todas las palabras buscadas? Cada una en el texto (sin tildes ni mayúsculas) o, si es
- * un número, en la cédula sin puntos ni guion: "5.123.456-7" encuentra la cédula 51234567.
- */
-function matchesEveryWord(text: string, documentId: string | null, q: string | undefined): boolean {
-  const words = foldForSearch(q ?? '').split(/\s+/).filter(Boolean)
-  if (words.length === 0) return true
-  const folded = foldForSearch(text)
-  const digits = (documentId ?? '').replaceAll(/\D/g, '')
-  return words.every((word) => {
-    if (folded.includes(word)) return true
-    const wordDigits = word.replaceAll(/[.-]/g, '')
-    return /^\d+$/.test(wordDigits) && digits.includes(wordDigits)
-  })
-}
-
-/** "perez ana" y "ana pérez" encuentran a Ana Pérez; también su cédula. */
-export function studentMatchesSearch(student: SearchableStudent, q: string | undefined): boolean {
-  return matchesEveryWord(`${student.lastName} ${student.firstName}`, student.documentId, q)
-}
-
-/** Lo mismo, y además el motivo: "perez viaje" encuentra los viajes de Pérez. */
+/** La búsqueda de estudiantes y además el motivo: "perez viaje" encuentra los viajes de Pérez. */
 export function rangeMatchesSearch(range: { reason: string; student: SearchableStudent }, q: string | undefined): boolean {
   return matchesEveryWord(`${range.student.lastName} ${range.student.firstName} ${range.reason}`, range.student.documentId, q)
 }
