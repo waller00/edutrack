@@ -24,7 +24,9 @@ import {
   applyCopySuggestion,
   buildDraft,
   countByStatus,
+  expectedStudents,
   initialDraft,
+  isEdited,
   fullName,
   mergeServerRoster,
   setNote,
@@ -34,6 +36,8 @@ import {
   type SheetStudent,
 } from '@/lib/rollcall/rollcall-sheet'
 import { editWindowNotice, type BlockedReason } from '@/lib/rollcall/rollcall-window'
+import { studentsInView } from '@/lib/gradebook/ape'
+import { ApeFilterBar, apeCountText } from '@/components/gradebook/ApeGroupBar'
 import type { SessionStatus, TeacherStatus } from '@/lib/rollcall/rollcall-status'
 import RollCallStudentRow from './RollCallStudentRow'
 import RollCallBulkBar from './RollCallBulkBar'
@@ -62,6 +66,8 @@ export type SheetResponse = {
     editableUntil: string | null
     copyPreviousEnabled: boolean
   }
+  /** En los días de una APE, quiénes van en esta materia: la lista abre con ellos. */
+  ape?: { period: { id: string; name: string }; studentIds: string[] } | null
   students: SheetStudent[]
 }
 
@@ -80,6 +86,13 @@ function closeOptionsOnEscape(event: { key: string; currentTarget: HTMLElement }
   if (event.key === 'Escape') closeOptionsMenu(event.currentTarget)
 }
 
+/** Cómo empieza la lista, arriba de los estudiantes. */
+function openingHint(status: SessionStatus, isApe: boolean): string {
+  if (status !== 'PENDING') return 'Tocá el estado para corregirlo y guardá los cambios.'
+  const who = isApe ? 'Los que van a APE empiezan presentes.' : 'Todos empiezan presentes.'
+  return `${who} Tocá el estado para cambiarlo.`
+}
+
 export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: string }) {
   const router = useRouter()
   const me = useOptionalAuth()?.me ?? null
@@ -94,6 +107,8 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
   const [newStudentIds, setNewStudentIds] = useState<string[]>([])
   const [copySource, setCopySource] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  /** En una APE: ver a todo el grupo o sólo a los que van. `null` hasta que el docente elige. */
+  const [wholeGroup, setWholeGroup] = useState<boolean | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -103,7 +118,9 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
       setSheet(data)
       // Si el docente ya venía marcando, no se le pisa el trabajo con lo del servidor.
       setDraft((prev) =>
-        Object.keys(prev).length > 0 ? mergeServerRoster(data.students, prev) : initialDraft(data.students, data.rollCall.status),
+        Object.keys(prev).length > 0
+          ? mergeServerRoster(data.students, prev)
+          : initialDraft(data.students, data.rollCall.status, new Set(data.ape?.studentIds)),
       )
     } catch (e) {
       const err = e as Error & { data?: { redirectEventId?: string } }
@@ -134,16 +151,19 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
   }, [opensAt, load])
 
   const students = useMemo(() => sheet?.students ?? [], [sheet])
-  const counts = useMemo(() => countByStatus(draft, students), [draft, students])
+  const going = useMemo(() => new Set(sheet?.ape?.studentIds), [sheet])
+  const expected = useMemo(() => expectedStudents(students, draft, going), [students, draft, going])
+  const counts = useMemo(() => countByStatus(draft, expected), [draft, expected])
   const canEdit = sheet?.rollCall.canEdit ?? false
-  const hasChanges = Boolean(copySource) || students.some((student) => {
-    const cell = draft[student.studentId]
-    return cell?.status !== student.status || (cell?.note?.trim() || null) !== (student.note?.trim() || null)
-  })
+  const editedIds = new Set(students.filter((student) => isEdited(draft, student)).map((student) => student.studentId))
+  const hasChanges = Boolean(copySource) || editedIds.size > 0
+  // Una lista ya pasada con todo el grupo abre con todos: no esconde las marcas que tiene.
+  const showAll = wholeGroup ?? students.some((student) => student.status !== null && !going.has(student.studentId))
+  const listed = studentsInView(students, going, showAll, (id) => editedIds.has(id))
   const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
   const query = normalize(search)
   const documentQuery = query.replace(/[.\s-]/g, '')
-  const visibleStudents = students.map((student, index) => ({ student, number: index + 1 })).filter(({ student }) =>
+  const visibleStudents = listed.map(({ student, index }) => ({ student, number: index + 1 })).filter(({ student }) =>
     normalize(`${fullName(student)} ${student.documentId ?? ''}`).includes(query) ||
     (/^\d+$/.test(documentQuery) && (student.documentId ?? '').replace(/\D/g, '').includes(documentQuery)),
   )
@@ -205,7 +225,7 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
 
   function confirmCopyPrevious() {
     if (!previous) return
-    const result = applyCopySuggestion(draft, students, previous.suggestions)
+    const result = applyCopySuggestion(draft, expected, previous.suggestions)
     setDraft(result.draft)
     setNewStudentIds(result.unmatchedIds)
     setCopySource(previous.sourceSession?.id ?? null)
@@ -305,13 +325,24 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
         <>
           {canEdit && (
             <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 px-3 py-3 text-xs text-emerald-900">
-              <p className="font-medium">{sheet.rollCall.status === 'PENDING' ? 'Todos empiezan presentes. Tocá el estado para cambiarlo.' : 'Tocá el estado para corregirlo y guardá los cambios.'}</p>
+              <p className="font-medium">{openingHint(sheet.rollCall.status, going.size > 0)}</p>
               <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                 <Check className="h-3.5 w-3.5" aria-hidden />Presente <span aria-hidden>→</span>
                 <X className="h-3.5 w-3.5 text-red-600" aria-hidden />Ausente <span aria-hidden>→</span>
                 <Clock className="h-3.5 w-3.5 text-amber-600" aria-hidden />Llegada tarde <span aria-hidden>→</span>Presente
               </p>
             </div>
+          )}
+
+          {sheet.ape && (
+            <ApeFilterBar
+              summary={going.size === 0 ? 'Nadie va a APE en esta materia.' : apeCountText(going.size, students.length)}
+              detail={going.size === 0 ? null : 'La lista abre con ellos. A los demás no se les pone falta; si vino alguno, buscalo en «Todos».'}
+              count={going.size}
+              total={students.length}
+              wholeGroup={showAll}
+              onChange={setWholeGroup}
+            />
           )}
 
           <div className="flex items-center justify-between gap-2">
@@ -326,7 +357,7 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
                   <MoreHorizontal className="h-5 w-5" aria-hidden /><span className="sr-only sm:not-sr-only">Opciones de lista</span>
                 </summary>
                 <div role="presentation" className="absolute right-0 top-full z-30 mt-2 w-60 space-y-1 rounded-xl border border-slate-200 bg-white p-2 shadow-lg" onKeyDown={closeOptionsOnEscape} onClick={(event) => closeOptionsMenu(event.currentTarget)}>
-                <button type="button" disabled={saving} onClick={() => { setDraft((d) => applyBulk(d, students, 'PRESENT')); setMsg(null) }} className="inline-flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-slate-600 hover:bg-slate-50 hover:text-emerald-700 disabled:opacity-50">
+                <button type="button" disabled={saving} onClick={() => { setDraft((d) => applyBulk(d, listed.map(({ student }) => student), 'PRESENT')); setMsg(null) }} className="inline-flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-slate-600 hover:bg-slate-50 hover:text-emerald-700 disabled:opacity-50">
                   <Users className="h-4 w-4" aria-hidden />Todos presentes
                 </button>
                 {sheet.rollCall.copyPreviousEnabled && (
@@ -338,7 +369,7 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
               </details>
             )}
           </div>
-          <p className="text-xs text-slate-500">{query ? `${visibleStudents.length} de ${students.length} estudiantes` : `${students.length} estudiantes`}</p>
+          <p className="text-xs text-slate-500">{query || listed.length < students.length ? `${visibleStudents.length} de ${students.length} estudiantes` : `${students.length} estudiantes`}</p>
           {visibleStudents.length === 0 && (
             <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
               <p>No hay estudiantes que coincidan con la búsqueda.</p>
@@ -374,8 +405,11 @@ export default function RollCallSheet({ eventId, ymd }: { eventId: string; ymd: 
 
       {previous ? (
         <CopyPreviousDialog
-          data={previous}
-          newStudentNames={students
+          data={{
+            ...previous,
+            suggestions: previous.suggestions.filter((s) => expected.some((student) => student.studentId === s.studentId)),
+          }}
+          newStudentNames={expected
             .filter((s) => previous.newStudentIds.includes(s.studentId))
             .map((s) => fullName(s))}
           onConfirm={confirmCopyPrevious}

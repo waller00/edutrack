@@ -15,9 +15,12 @@ import {
   toSavePayload,
   type SheetDraft,
 } from '@/lib/gradebook/sheet'
+import { useLeaveGuard } from '@/contexts/LibretaContext'
+import { apeStudentIds, studentsInView, type ApeGroup } from '@/lib/gradebook/ape'
 import { studentFullName } from '@/lib/gradebook/labels'
 import type { RosterStudent } from '@/lib/gradebook/types'
 import ScrollRegion from '@/components/common/ScrollRegion'
+import ApeGroupBar from './ApeGroupBar'
 
 type Scale = {
   id: string
@@ -31,6 +34,8 @@ type Scale = {
 type SheetResponse = {
   assessment: { id: string; title: string; date: string; gradingScale: Scale }
   permissions: { canEdit: boolean; blockedReason: string | null; editableUntil: string; outsideWindow: boolean }
+  /** Sólo si la evaluación es de una APE: la planilla abre con los que van. */
+  ape?: ApeGroup | null
   students: RosterStudent[]
   grades: Array<{ studentId: string; valueHundredths: number | null; isAbsent: boolean; comment: string | null }>
 }
@@ -63,6 +68,8 @@ export default function GradeSheet({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  /** En una APE: ver a todos o sólo a los que van. `null` hasta que el docente elige. */
+  const [wholeGroup, setWholeGroup] = useState<boolean | null>(null)
   const inputsRef = useRef<Array<HTMLInputElement | null>>([])
   const draftRef = useRef<SheetDraft | null>(null)
   draftRef.current = draft
@@ -94,6 +101,8 @@ export default function GradeSheet({
     globalThis.addEventListener('beforeunload', onBeforeUnload)
     return () => globalThis.removeEventListener('beforeunload', onBeforeUnload)
   }, [])
+
+  useLeaveGuard(Boolean(draft && hasUnsavedChanges(draft)), 'Tenés notas sin guardar en esta planilla. ¿Salir sin guardarlas?')
 
   async function save() {
     if (!draft) return
@@ -156,7 +165,15 @@ export default function GradeSheet({
 
   const scale = data.assessment.gradingScale
   const readOnly = !data.permissions.canEdit
-  const counts = countGraded(draft)
+  const going = apeStudentIds(data.ape)
+  const isDirty = (studentId: string) => {
+    const cell = draft.cells[studentId]
+    return cell.input !== cell.savedInput || cell.isAbsent !== cell.savedIsAbsent
+  }
+  // Si ya hay notas de alumnos que no van, abre con todos: no las esconde.
+  const showAll = wholeGroup ?? data.grades.some((grade) => !going.has(grade.studentId))
+  const inView = studentsInView(data.students, going, showAll, isDirty)
+  const counts = countGraded({ ...draft, order: inView.map(({ student }) => student.studentId) })
   const range = `${formatHundredths(scale.minValueHundredths, scale.decimals)}–${formatHundredths(scale.maxValueHundredths, scale.decimals)}`
 
   return (
@@ -189,6 +206,8 @@ export default function GradeSheet({
         </p>
       )}
 
+      {data.ape && <ApeGroupBar ape={data.ape} total={data.students.length} wholeGroup={showAll} onChange={setWholeGroup} />}
+
       <ScrollRegion label="Planilla de calificaciones" className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
         <table className="w-full min-w-[520px]">
           <thead className="border-b border-gray-100 text-xs uppercase tracking-wide text-gray-500">
@@ -199,12 +218,12 @@ export default function GradeSheet({
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {data.students.map((student, index) => {
+            {inView.map(({ student, index: listIndex }, index) => {
               const cell = draft.cells[student.studentId]
               return (
                 <tr key={student.studentId}>
                   <td className="px-3 py-1.5 text-sm text-gray-900">
-                    <span className="mr-2 text-xs text-gray-400">{index + 1}</span>
+                    <span className="mr-2 text-xs text-gray-400">{listIndex + 1}</span>
                     {studentFullName(student)}
                   </td>
                   <td className="px-3 py-1.5">

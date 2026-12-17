@@ -47,7 +47,7 @@ import {
   resolveRollCallPermissions,
   rollCallBlockedMessage,
 } from '../services/student-attendance/edit-window.js'
-import { GRADE_BLOCK_MESSAGES, assessmentWritePermissions } from '../services/gradebook/edit-window.js'
+import { GRADE_BLOCK_MESSAGES, assessmentWritePermissions, type GradeBlockReason } from '../services/gradebook/edit-window.js'
 import { GradingError, saveGrades } from '../services/gradebook/grading.js'
 import {
   ASSESSMENT_SNAPSHOT_SELECT,
@@ -101,7 +101,7 @@ import {
 import { meetingReadiness } from '../services/gradebook/meeting-readiness.js'
 import { loadMeetingSummaries } from '../services/gradebook/meeting-summary.js'
 import { loadGroupIndicators, type GroupIndicators } from '../services/gradebook/group-indicators.js'
-import { loadApeGroup } from '../services/gradebook/ape.js'
+import { apeOrWholeGroup, isApePeriod, loadApeGroup, loadApeGroups } from '../services/gradebook/ape.js'
 import { scopeKeyOf } from '../services/gradebook/rosters.js'
 import { todayUruguayYmd } from '../services/events/event-versioning.js'
 
@@ -1348,7 +1348,7 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
 
     const ownOnly = ownWorkFilter(ctx.access, req)
     const level = (ctx.row as any).courseOffering?.course?.level ?? null
-    const [assessments, grades, periods, states, substituteIds] = await Promise.all([
+    const [assessments, grades, periods, states, substituteIds, apeGroups] = await Promise.all([
       prisma.assessment.findMany({
         where: { gradeBookId: ctx.row.id, deletedAt: null, ...ownOnly },
         select: {
@@ -1404,6 +1404,10 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
         },
       }),
       ctx.access.ownWorkOnly ? Promise.resolve(new Set<string>()) : substituteIdsOf(ctx.row),
+      // Quiénes van a cada APE, con la R que traían: eso es del titular, al suplente no se le manda.
+      ctx.access.ownWorkOnly
+        ? Promise.resolve({})
+        : apeOrWholeGroup({}, () => loadApeGroups({ ...scopeOfRow(ctx.row), id: ctx.row.id, level })),
     ])
 
     const todayYmd = todayUruguayYmd()
@@ -1425,6 +1429,8 @@ r.get('/:id/grades-board', requirePermission('gradebook.read'), async (req: any,
       // nadie fuera de plazo (administración sí puede: `canWriteOutsideWindow`).
       editWindowDays: writer?.windowDays ?? null,
       canWriteOutsideWindow: writer?.canManage ?? false,
+      // Por período de APE: las planillas abren con los que van. Sólo es para mostrar.
+      apeGroups,
       periodStates: periods.map((period) => {
         const status = statusByPeriod.get(period.id) ?? 'OPEN'
         return {
@@ -1654,6 +1660,37 @@ async function gradeWriter(req: any, ctx: any) {
   }
 }
 
+/** Por qué no se la puede mover ahí: lo que está bloqueado es el destino, no la evaluación. */
+const MOVE_BLOCK_MESSAGES: Record<GradeBlockReason, string> = {
+  ...GRADE_BLOCK_MESSAGES,
+  PERIOD_CLOSED: 'Ese período está cerrado: la evaluación no se puede pasar ahí.',
+  WINDOW_EXPIRED: 'Ya pasó el plazo para cargar notas de esa fecha.',
+}
+
+/**
+ * Cambiarle el tramo o la fecha es ponerla en otro lado, y vale lo mismo que crearla ahí: en un
+ * tramo cerrado cambiaría un boletín ya cerrado, y con una fecha fuera de plazo quedaría sin poder
+ * editarse. `null` si no se mueve o si el destino está abierto.
+ */
+async function movedAssessmentBlock(
+  req: any,
+  ctx: any,
+  change: { periodId?: string; date?: string },
+): Promise<GradeBlockReason | null> {
+  const periodId = change.periodId ?? ctx.assessment.periodId
+  const currentYmd = ctx.assessment.date.toISOString().slice(0, 10)
+  const ymd = change.date ?? currentYmd
+  if (periodId === ctx.assessment.periodId && ymd === currentYmd) return null
+  const [writer, state] = await Promise.all([
+    gradeWriter(req, ctx),
+    prisma.gradeBookPeriod.findUnique({
+      where: { gradeBookId_periodId: { gradeBookId: ctx.row.id, periodId } },
+      select: { status: true },
+    }),
+  ])
+  return assessmentWritePermissions({ ...writer, assessmentDate: parseYmd(ymd), periodStatus: state?.status ?? null }).blockedReason
+}
+
 r.patch('/:id/assessments/:assessmentId', requirePermission('gradebook.grade'), async (req: any, res) => {
   const parsed = assessmentUpdateSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ message: 'Datos inválidos', errors: parsed.error.errors })
@@ -1671,6 +1708,8 @@ r.patch('/:id/assessments/:assessmentId', requirePermission('gradebook.grade'), 
       const periodError = await assertPeriodFitsGradeBook(d.periodId, ctx.row)
       if (periodError) return res.status(400).json(periodError)
     }
+    const targetBlock = await movedAssessmentBlock(req, ctx, d)
+    if (targetBlock) return res.status(403).json({ message: MOVE_BLOCK_MESSAGES[targetBlock], code: targetBlock })
 
     // La edición y su antes/después van juntos: mover de tramo o cambiar la escala cambia en qué
     // boletín cuentan las notas y cómo se leen (`services/gradebook/assessment-history.ts`).
@@ -1836,13 +1875,24 @@ async function auditGradeWrite(
   else recordAuditEvent(payload)
 }
 
+/** Quiénes van a la APE de esta evaluación, o `null` si no es de una APE (o la mira un suplente). */
+async function loadAssessmentApe(ctx: any) {
+  const period = ctx.assessment.period
+  if (ctx.access.ownWorkOnly || !period || !isApePeriod(period)) return null
+  const level = ctx.row.courseOffering?.course?.level ?? null
+  return apeOrWholeGroup(null, async () => {
+    const groups = await loadApeGroups({ ...scopeOfRow(ctx.row), id: ctx.row.id, level })
+    return groups[period.id] ?? null
+  })
+}
+
 /** Planilla de la evaluación: cohorte + lo ya cargado (RF-043). */
 r.get('/:id/assessments/:assessmentId/grades', requirePermission('gradebook.read'), async (req: any, res) => {
   try {
     const ctx = await loadAssessmentContext(req, res)
     if (!ctx) return
 
-    const [students, grades] = await Promise.all([
+    const [students, grades, ape] = await Promise.all([
       loadRosterForScope({
         schoolYearId: ctx.row.schoolYearId,
         courseOfferingId: ctx.row.courseOfferingId,
@@ -1860,6 +1910,7 @@ r.get('/:id/assessments/:assessmentId/grades', requirePermission('gradebook.read
           gradedAt: true,
         },
       }),
+      loadAssessmentApe(ctx),
     ])
 
     return res.json({
@@ -1870,6 +1921,8 @@ r.get('/:id/assessments/:assessmentId/grades', requirePermission('gradebook.read
         editableUntil: ctx.permissions.editableUntil.toISOString(),
         outsideWindow: ctx.permissions.outsideWindow,
       },
+      // En una APE la planilla abre con los que van; sólo es para mostrar.
+      ape,
       students,
       grades,
     })

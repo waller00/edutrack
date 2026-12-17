@@ -1,5 +1,8 @@
 import { prisma } from '../../db/prisma.js'
+import { resolveMoodleAcademicScope } from '../../integrations/moodle/scope.js'
+import { loadRosterForScope } from '../student-attendance/roster.js'
 import { describeValue, isReportCardPeriod, officialPeriodValue, previousReportCardPeriod } from './period-closure.js'
+import { periodScaleFor } from './period-scale.js'
 
 /**
  * Quiénes van a los Acompañamientos Pedagógicos Específicos (APE) en la materia de una libreta.
@@ -8,8 +11,9 @@ import { describeValue, isReportCardPeriod, officialPeriodValue, previousReportC
  * «Seguimiento del grupo») en la última reunión de boletín, o a quien el liceo le cargó la materia
  * como baja en su ficha. A la de febrero, los mismos menos los que ya la salvaron en diciembre.
  *
- * Es sólo para mostrar: la planilla de cierre abre con ellos y deja ver a todo el grupo. No limita a
- * quién se califica ni pide nada para cerrar, porque a quién se deriva lo decide el liceo.
+ * Es sólo para mostrar: el cierre, las planillas de notas y la lista de esos días abren con ellos y
+ * dejan ver a todo el grupo. No limita a quién se califica ni pide nada para cerrar, porque a quién se
+ * deriva lo decide el liceo.
  */
 
 type ScaleLevels = Parameters<typeof describeValue>[1]
@@ -97,19 +101,18 @@ const PERIOD_SELECT = {
   requiresConceptualJudgement: true,
 } as const
 
-/** Lee lo que hace falta de esta libreta y de esta materia; si el período no es una APE, nada. */
-export async function loadApeGroup(input: {
-  book: { id: string; schoolYearId: string; subjectId: string }
-  period: ApePeriod & { level: string }
-  levels: ScaleLevels
-  roster: readonly { studentId: string }[]
-}): Promise<ApeGroup | null> {
-  const { book, period, levels, roster } = input
-  if (!isApePeriod(period)) return null
-  const periods = await prisma.academicPeriod.findMany({
-    where: { schoolYearId: book.schoolYearId, level: period.level as never, isActive: true },
+type ApeBook = { id: string; schoolYearId: string; subjectId: string }
+
+/** Los períodos del ciclo para ese nivel. */
+function loadLevelPeriods(schoolYearId: string, level: string): Promise<ApePeriod[]> {
+  return prisma.academicPeriod.findMany({
+    where: { schoolYearId, level: level as never, isActive: true },
     select: PERIOD_SELECT,
   })
+}
+
+/** Las R de esta libreta y lo que el liceo cargó de esta materia: con eso se arma cualquier APE del ciclo. */
+async function loadApeInputs(book: ApeBook, periods: readonly ApePeriod[]) {
   const relevant = periods.filter((p) => isApePeriod(p) || isReportCardPeriod(p)).map((p) => p.id)
   const [states, pending] = await Promise.all([
     prisma.gradeBookPeriod.findMany({
@@ -121,12 +124,107 @@ export async function loadApeGroup(input: {
       select: { studentId: true, apeDecember: true },
     }),
   ])
-  return apeGroup({
-    period,
-    periods,
+  return {
     values: states.flatMap((state) => state.grades.map((grade) => ({ periodId: state.periodId, ...grade }))),
     pending,
-    levels,
-    roster,
+  }
+}
+
+/** Lee lo que hace falta de esta libreta y de esta materia; si el período no es una APE, nada. */
+export async function loadApeGroup(input: {
+  book: ApeBook
+  period: ApePeriod & { level: string }
+  levels: ScaleLevels
+  roster: readonly { studentId: string }[]
+}): Promise<ApeGroup | null> {
+  const { book, period, levels, roster } = input
+  if (!isApePeriod(period)) return null
+  const periods = await loadLevelPeriods(book.schoolYearId, period.level)
+  return apeGroup({ period, periods, ...(await loadApeInputs(book, periods)), levels, roster })
+}
+
+/** Quiénes van a cada APE de una libreta, por período: Calificaciones abre las planillas con ellos. */
+export async function loadApeGroups(
+  book: ApeBook & {
+    courseOfferingId: string
+    orientationId: string | null
+    courseOrientationId: string | null
+    level: string | null
+  },
+): Promise<Record<string, ApeGroup>> {
+  if (!book.level) return {}
+  const periods = await loadLevelPeriods(book.schoolYearId, book.level)
+  const apes = periods.filter(isApePeriod)
+  if (apes.length === 0) return {}
+  const [inputs, roster, scale] = await Promise.all([
+    loadApeInputs(book, periods),
+    loadRosterForScope(book),
+    periodScaleFor(book.level),
+  ])
+  const levels = (scale?.levels ?? []) as ScaleLevels
+  const groups: Record<string, ApeGroup> = {}
+  for (const period of apes) {
+    const group = apeGroup({ period, periods, ...inputs, levels, roster })
+    if (group) groups[period.id] = group
+  }
+  return groups
+}
+
+export type ClassApe = { period: { id: string; name: string }; studentIds: string[] }
+
+/**
+ * Quiénes van a la APE en la materia de una clase, si ese día cae en un período de APE: la lista abre
+ * con ellos. Sin notas, sólo quiénes: la lista la puede estar pasando un suplente.
+ */
+export async function loadClassApe(input: {
+  cohort: {
+    schoolYearId: string
+    courseOfferingId: string | null
+    subjectId: string | null
+    orientationId: string | null
+    courseOrientationId: string | null
+  }
+  ymd: string
+  roster: readonly { studentId: string }[]
+}): Promise<ClassApe | null> {
+  const { cohort, ymd, roster } = input
+  const scope = resolveMoodleAcademicScope(cohort)
+  if (!scope || roster.length === 0) return null
+  const current = await prisma.academicPeriod.findMany({
+    where: {
+      schoolYearId: cohort.schoolYearId,
+      isActive: true,
+      code: { startsWith: 'APE' },
+      startsOn: { lte: new Date(`${ymd}T23:59:59.999Z`) },
+      endsOn: { gte: new Date(`${ymd}T00:00:00.000Z`) },
+    },
+    select: { ...PERIOD_SELECT, level: true },
   })
+  if (current.length === 0) return null
+
+  // La libreta de esa clase: la misma clave que las genera a partir del horario.
+  const book = await prisma.gradeBook.findUnique({
+    where: { scopeKey: scope.key },
+    select: { id: true, schoolYearId: true, subjectId: true, courseOffering: { select: { course: { select: { level: true } } } } },
+  })
+  const period = current.find((p) => p.level === book?.courseOffering?.course?.level)
+  if (!book || !period) return null
+
+  const scale = await periodScaleFor(period.level)
+  const group = await loadApeGroup({ book, period, levels: (scale?.levels ?? []) as ScaleLevels, roster })
+  if (!group) return null
+  return { period: { id: period.id, name: period.name }, studentIds: group.students.map((s) => s.studentId) }
+}
+
+/**
+ * Saber quién va a la APE es una ayuda para mostrar: si falla, la lista o la planilla abre con todo el
+ * grupo, en vez de no abrir.
+ */
+export async function apeOrWholeGroup<T>(wholeGroup: T, load: () => Promise<T>): Promise<T> {
+  try {
+    return await load()
+  } catch (error) {
+    console.error('[ape] no se pudo saber quién va; se muestra todo el grupo:', error)
+    return wholeGroup
+  }
 }

@@ -13,6 +13,11 @@ const { prismaMock } = vi.hoisted(() => ({
     studentAttendanceEntry: { upsert: vi.fn() },
     studentAbsenceJustificationRange: { findMany: vi.fn() },
     medicalLeave: { findMany: vi.fn() },
+    academicPeriod: { findMany: vi.fn() },
+    gradeBook: { findUnique: vi.fn() },
+    gradeBookPeriod: { findMany: vi.fn() },
+    gradingScale: { findFirst: vi.fn() },
+    studentPendingSubject: { findMany: vi.fn() },
     systemSettings: { upsert: vi.fn() },
     auditLog: { create: vi.fn() },
     $executeRaw: vi.fn().mockResolvedValue(1),
@@ -117,7 +122,53 @@ describe("student-attendance routes", () => {
     // Marcas actuales de la lista, que el guardado bloquea dentro de la transacción.
     prismaMock.$queryRaw.mockResolvedValue([]);
     prismaMock.medicalLeave.findMany.mockResolvedValue([]);
+    prismaMock.academicPeriod.findMany.mockResolvedValue([]);
     (findNonWorkingDayForDate as any).mockResolvedValue(null);
+  });
+
+  describe("en los días de una APE", () => {
+    const rules = { kind: "TRAMO", isMeeting: true, requiresGeneralGrade: false, requiresConceptualJudgement: false, level: "EBI" };
+    const ape = { id: "dic", name: "Diciembre · APE", code: "APE_DICIEMBRE", sortOrder: 110, ...rules };
+    const entrega = { id: "e4", name: "4.ª Entrega", code: "ENTREGA_4", sortOrder: 100, ...rules, kind: "ENTREGA", requiresGeneralGrade: true, requiresConceptualJudgement: true };
+    const open = () => request(app()).get(`/student-attendance/sessions/${EVENT_ID}/${YMD}`).set("Authorization", `Bearer ${tok()}`);
+
+    beforeEach(() => {
+      prismaMock.academicPeriod.findMany.mockImplementation(async ({ where }: any) => (where.code ? [ape] : [entrega, ape]));
+      prismaMock.gradeBook.findUnique.mockResolvedValue({ id: "gb-1", schoolYearId: "sy-1", subjectId: "su-1", courseOffering: { course: { level: "EBI" } } });
+      prismaMock.gradingScale.findFirst.mockResolvedValue({
+        levels: [{ id: "bajo", minValueHundredths: 100, maxValueHundredths: 499, isAlert: true }, { id: "bien", minValueHundredths: 500, maxValueHundredths: 1000, isAlert: false }],
+      });
+      prismaMock.studentPendingSubject.findMany.mockResolvedValue([]);
+      prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
+        { periodId: "e4", grades: [{ studentId: STUDENT_A, meetingValueHundredths: 800 }, { studentId: STUDENT_B, meetingValueHundredths: 400 }] },
+      ]);
+    });
+
+    it("la planilla dice quiénes van, sin sus notas, y trae igual a todo el grupo", async () => {
+      const res = await open();
+      expect(res.status).toBe(200);
+      expect(res.body.ape).toEqual({ period: { id: "dic", name: "Diciembre · APE" }, studentIds: [STUDENT_B] });
+      expect(res.body.students).toHaveLength(2);
+    });
+
+    it("guardar sólo a los que van deja la lista pasada, sin marcar a los demás", async () => {
+      const res = await request(app())
+        .put(`/student-attendance/sessions/${EVENT_ID}/${YMD}`)
+        .set("Authorization", `Bearer ${tok()}`)
+        .send(body([{ studentId: STUDENT_B, status: "PRESENT" }]));
+      expect(res.status).toBe(200);
+      expect(prismaMock.studentAttendanceSession.upsert.mock.calls[0][0].create.status).toBe("TAKEN");
+      expect(prismaMock.studentAttendanceEntry.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it("si no se puede saber quién va, la lista abre con todo el grupo", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      prismaMock.academicPeriod.findMany.mockRejectedValue(new Error("base caída"));
+      const res = await open();
+      expect(res.status).toBe(200);
+      expect(res.body.ape).toBeNull();
+      log.mockRestore();
+    });
   });
 
   it("401 sin auth", async () => {

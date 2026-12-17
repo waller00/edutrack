@@ -433,6 +433,82 @@ describe('<EvaluationsBoard /> calificar a todo el grupo', () => {
       { studentId: 's2', valueHundredths: 700, isAbsent: false },
     ])
   })
+
+  describe('en una APE', () => {
+    const APE = {
+      reference: { periodId: 'p4', name: '4.ª Entrega' },
+      students: [{ studentId: 's2', valueHundredths: 400 }],
+      withoutGrade: 0,
+    }
+
+    /** El mismo liceo, con un período de APE al que va sólo Cabrera. */
+    function respondWithApe() {
+      respond()
+      const plain = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
+        const body = await plain(path, init)
+        if (init?.method) return body
+        if (String(path).includes('/grades-board')) return { ...body, apeGroups: { ape: APE } }
+        if (String(path).includes('/options')) {
+          return { ...body, periods: [...body.periods, { id: 'ape', code: 'APE_DICIEMBRE', name: 'APE de diciembre', kind: 'TRAMO' }] }
+        }
+        return body
+      })
+    }
+
+    it('calificar al grupo abre con los que van, y sólo ellos llevan nota', async () => {
+      respondWithApe()
+      const user = userEvent.setup()
+      render(<EvaluationsBoard gradeBookId="gb-1" detail={twoStudents()} />)
+
+      await user.click(await screen.findByRole('button', { name: 'Calificar a todo el grupo' }))
+      const dialog = screen.getByRole('dialog', { name: 'Calificar a todo el grupo' })
+      await user.selectOptions(within(dialog).getByLabelText(/^Período/), 'ape')
+
+      expect(within(dialog).getByText('1 de 2 va a APE en esta materia.')).toBeInTheDocument()
+      expect(within(dialog).getByText(/Una actividad para los que van a APE/)).toBeInTheDocument()
+      expect(within(dialog).queryByLabelText('Nota de Benítez, Ana')).not.toBeInTheDocument()
+      await user.selectOptions(within(dialog).getByLabelText('Nota de Cabrera, Bruno'), '6')
+      expect(within(dialog).getByText('1 de 1 con nota o "no rindió"')).toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Guardar' }))
+
+      await waitFor(() => expect(callBody('PUT', '/assessments/nueva/grades')).not.toBeNull())
+      expect(callBody('POST', '/assessments')).toMatchObject({ periodId: 'ape' })
+      expect(callBody('PUT', '/assessments/nueva/grades').entries).toEqual([
+        { studentId: 's2', valueHundredths: 600, isAbsent: false },
+      ])
+    })
+
+    it('«Todos» trae al resto del grupo, y otro período no filtra', async () => {
+      respondWithApe()
+      const user = userEvent.setup()
+      render(<EvaluationsBoard gradeBookId="gb-1" detail={twoStudents()} />)
+
+      await user.click(await screen.findByRole('button', { name: 'Calificar a todo el grupo' }))
+      const dialog = screen.getByRole('dialog', { name: 'Calificar a todo el grupo' })
+      await user.selectOptions(within(dialog).getByLabelText(/^Período/), 'ape')
+      await user.click(within(dialog).getByRole('button', { name: 'Todos (2)' }))
+      expect(within(dialog).getByLabelText('Nota de Benítez, Ana')).toBeInTheDocument()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Sólo APE (1)' }))
+      await user.selectOptions(within(dialog).getByLabelText(/^Período/), 'p1')
+      expect(within(dialog).getByLabelText('Nota de Benítez, Ana')).toBeInTheDocument()
+    })
+
+    it('con el período de la APE elegido, las cartas son las de los que van', async () => {
+      respondWithApe()
+      const user = userEvent.setup()
+      render(<EvaluationsBoard gradeBookId="gb-1" detail={twoStudents()} />)
+
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Filtrar por período' }), 'ape')
+      expect(screen.getByText('1 de 2 estudiantes')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Agregar calificación a Cabrera, Bruno' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Agregar calificación a Benítez, Ana' })).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Todos (2)' }))
+      expect(screen.getByRole('button', { name: 'Agregar calificación a Benítez, Ana' })).toBeInTheDocument()
+    })
+  })
 })
 
 describe('<EvaluationsBoard /> no ofrece lo que después falla', () => {
@@ -486,6 +562,55 @@ describe('<EvaluationsBoard /> no ofrece lo que después falla', () => {
     await user.click(await screen.findByRole('button', { name: 'Agregar calificación a Benítez, Ana' }))
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByText(/No hay tramos abiertos/)).toBeInTheDocument()
+  })
+
+  it('una nota suelta no se puede pasar a un tramo cerrado: no se ofrece', async () => {
+    respond()
+    const plain = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (String(path).includes('/grades-board')) {
+        return {
+          assessments: [
+            {
+              id: 'oral-1', periodId: 'p1', period: null, date: '2026-04-10', title: 'Oral', scope: 'INDIVIDUAL',
+              activityType: { id: 'oral', name: 'Oral', category: 'ORAL' }, gradingScale: EMS_SCALE, canEdit: true,
+            },
+          ],
+          grades: [
+            { assessmentId: 'oral-1', studentId: 's1', valueHundredths: 800, isAbsent: false, comment: null, gradedAt: '2026-04-10T15:00:00.000Z', gradedByName: 'Jorge' },
+          ],
+          periodGrades: [],
+          periodStates: [
+            { periodId: 'p1', status: 'OPEN', canEdit: true },
+            { periodId: 'p2', status: 'CLOSED', canEdit: false },
+            { periodId: 'p3', status: 'OPEN', canEdit: true },
+          ],
+          editWindowDays: 30,
+        }
+      }
+      const body = await plain(path, init)
+      return String(path).includes('/options')
+        ? {
+            ...body,
+            periods: [
+              ...body.periods,
+              { id: 'p2', code: 'MAY_JUN', name: 'Mayo – Junio', kind: 'TRAMO' },
+              { id: 'p3', code: 'JUL_AGO', name: 'Julio – Agosto', kind: 'TRAMO' },
+            ],
+          }
+        : body
+    })
+    const user = userEvent.setup()
+    render(<EvaluationsBoard gradeBookId="gb-1" detail={detail()} />)
+
+    await user.click(await screen.findByRole('button', { name: /Mostrar detalle/ }))
+    await user.click(screen.getByRole('button', { name: 'Editar calificación' }))
+
+    // El otro «Período» de la pantalla es el filtro, que tiene su propio nombre.
+    const period = screen.getAllByLabelText('Período').find((select) => !select.hasAttribute('aria-label'))!
+    expect(within(period).getAllByRole('option').map((option) => option.textContent)).toEqual(['Marzo – Abril', 'Julio – Agosto'])
+    // La fecha vieja que ya tiene no le impide guardar.
+    expect(screen.getByLabelText('Fecha')).toHaveAttribute('min', '2026-04-10')
   })
 })
 

@@ -120,6 +120,75 @@ describe('<RollCallSheet />', () => {
     expect(JSON.parse(put![1].body).entries).toEqual([{ studentId: 's1', status: 'PRESENT', note: null }])
   })
 
+  describe('en una APE', () => {
+    const person = (studentId: string, lastName: string, over: object = {}) => ({
+      studentId, firstName: 'Ana', lastName, documentId: null, entryId: null, status: null, note: null, markedAt: null, ...over,
+    })
+    const group = [person('s1', 'Cabrera'), person('s2', 'Díaz'), person('s3', 'Melo')]
+    const ape = { period: { id: 'ape', name: 'APE de diciembre' }, studentIds: ['s2'] }
+    const entriesSent = () =>
+      JSON.parse(apiMock.mock.calls.find(([, init]) => init?.method === 'PUT')![1].body).entries
+
+    it('la lista abre sólo con los que van, y a los demás no se les pone nada', async () => {
+      apiMock.mockResolvedValue(sheet({ students: group, ape }))
+      render(<RollCallSheet eventId="ev-1" ymd="2026-10-08" />)
+
+      expect(await screen.findByText('1 de 3 va a APE en esta materia.')).toBeInTheDocument()
+      expect(screen.getByText(/Los que van a APE empiezan presentes\./)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Presente — Díaz, Ana/ })).toBeInTheDocument()
+      expect(screen.queryByText(/Cabrera/)).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: /Guardar lista/ }))
+      await waitFor(() => expect(entriesSent()).toEqual([{ studentId: 's2', status: 'PRESENT', note: null }]))
+    })
+
+    it('«Todos» trae al grupo: si vino alguno más, se lo marca', async () => {
+      apiMock.mockResolvedValue(sheet({ students: group, ape }))
+      render(<RollCallSheet eventId="ev-1" ymd="2026-10-08" />)
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Todos (3)' }))
+      fireEvent.click(screen.getByRole('button', { name: /^Sin marcar — Cabrera, Ana/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Sólo APE (1)' }))
+      // Quedó marcado: sigue a la vista con los que van.
+      expect(screen.getByText(/Cabrera/)).toBeInTheDocument()
+      expect(screen.queryByText(/Melo/)).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: /Guardar lista/ }))
+      await waitFor(() =>
+        expect(entriesSent().map((e: { studentId: string }) => e.studentId)).toEqual(['s1', 's2']),
+      )
+    })
+
+    it('una lista ya pasada a todo el grupo abre con todos: no esconde lo marcado', async () => {
+      const taken = group.map((s) => ({ ...s, status: 'PRESENT' as const }))
+      apiMock.mockResolvedValue(sheet({ students: taken, ape, rollCall: { status: 'TAKEN' } }))
+      render(<RollCallSheet eventId="ev-1" ymd="2026-10-08" />)
+
+      expect(await screen.findByRole('button', { name: 'Todos (3)' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByRole('button', { name: /^Presente — Melo, Ana/ })).toBeInTheDocument()
+    })
+
+    it('copiar la hora anterior cuenta y copia sólo a los que van', async () => {
+      apiMock.mockImplementation(async (path: string) =>
+        String(path).endsWith('/previous')
+          ? {
+              available: true,
+              reason: null,
+              sourceSession: null,
+              suggestions: group.map((s) => ({ studentId: s.studentId, status: 'ABSENT' })),
+              newStudentIds: [],
+            }
+          : sheet({ students: group, ape, rollCall: { copyPreviousEnabled: true } }),
+      )
+      render(<RollCallSheet eventId="ev-1" ymd="2026-10-08" />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /[Cc]opiar/ }))
+      const dialog = await screen.findByRole('dialog', { name: 'Copiar la hora anterior' })
+      expect(dialog.querySelectorAll('li')).toHaveLength(1)
+      expect(dialog.querySelector('li')).toHaveTextContent(/^1 ausente/)
+    })
+  })
+
   it('un solo botón recorre presente, ausente, tarde y presente, también con el teclado', async () => {
     apiMock.mockResolvedValue(sheet())
     const user = userEvent.setup()

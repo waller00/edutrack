@@ -5,6 +5,7 @@ import { ClipboardList, Loader2, Plus } from 'lucide-react'
 import { api } from '@/lib/api/client'
 import { gradablePeriods, type LibretaPeriod } from '@/lib/gradebook/period-blocks'
 import { todayYmdUruguay } from '@/lib/libreta/absence-day'
+import { useOptionalLibreta } from '@/contexts/LibretaContext'
 import GradeSheet from './GradeSheet'
 
 type Period = LibretaPeriod
@@ -145,6 +146,7 @@ export default function AssessmentsPanel({
   const [assessments, setAssessments] = useState<Assessment[]>([])
   const [options, setOptions] = useState<Options | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const libreta = useOptionalLibreta()
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -221,7 +223,11 @@ export default function AssessmentsPanel({
             <li key={a.id}>
               <button
                 type="button"
-                onClick={() => setSelected(selected === a.id ? null : a.id)}
+                onClick={() => {
+                  // Cerrar la planilla, o abrir otra, tiraba las notas escritas sin guardar.
+                  if (libreta && !libreta.confirmLeave()) return
+                  setSelected(selected === a.id ? null : a.id)
+                }}
                 aria-expanded={selected === a.id}
                 className="flex w-full items-baseline gap-3 px-4 py-2 text-left transition hover:bg-gray-50"
               >

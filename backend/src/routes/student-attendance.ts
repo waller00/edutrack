@@ -36,6 +36,7 @@ import {
 } from '../services/student-attendance/my-classes.js'
 import { PERSON_SELECT, personRef } from '../services/student-attendance/person.js'
 import { notifyLateRollCall, shouldNotifyLateRollCall } from '../services/student-attendance/late-roll-call.js'
+import { apeOrWholeGroup, loadClassApe } from '../services/gradebook/ape.js'
 
 const r = Router()
 r.use(authGuard)
@@ -212,6 +213,8 @@ async function buildSheetResponse(ctx: OccurrenceContext) {
     lockedAt: session?.lockedAt ?? null,
     windowHours: settings.editWindowHours,
   })
+  // En los días de una APE la lista abre con los que van; al resto no se le pone nada.
+  const ape = await apeOrWholeGroup(null, () => loadClassApe({ cohort, ymd: ctx.ymd, roster }))
 
   return {
     eventId: ctx.event.id,
@@ -237,6 +240,7 @@ async function buildSheetResponse(ctx: OccurrenceContext) {
       editableUntil: permissions.editableUntil,
       copyPreviousEnabled: settings.copyPreviousEnabled,
     },
+    ape,
     students: serializeEntries(session, roster),
   }
 }

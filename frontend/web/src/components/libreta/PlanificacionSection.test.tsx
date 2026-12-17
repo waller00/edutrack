@@ -6,7 +6,8 @@ import { api } from '@/lib/api/client'
 vi.mock('@/lib/api/client', () => ({ api: vi.fn() }))
 const mockedApi = vi.mocked(api)
 
-vi.mock('@/contexts/LibretaContext', () => ({ useLibreta: () => ({ gradeBookId: 'gb-1' }) }))
+const { leaveGuard } = vi.hoisted(() => ({ leaveGuard: vi.fn() }))
+vi.mock('@/contexts/LibretaContext', () => ({ useLibreta: () => ({ gradeBookId: 'gb-1' }), useLeaveGuard: leaveGuard }))
 
 const LOADED = {
   data: { formative: 'Unidad 1: cinemática', replanning: null, attachments: null },
@@ -48,6 +49,16 @@ describe('<PlanificacionSection />', () => {
       attachments: '',
     })
     expect(await screen.findByRole('status')).toHaveTextContent('Planificación guardada.')
+  })
+
+  it('con cambios sin guardar avisa a la libreta, para que pregunte antes de irse', async () => {
+    mockedApi.mockResolvedValue(LOADED)
+    render(<PlanificacionSection />)
+
+    const replanning = await screen.findByLabelText('B — Replanificación')
+    expect(leaveGuard).toHaveBeenLastCalledWith(false, expect.any(String))
+    fireEvent.change(replanning, { target: { value: 'Se corrió la unidad 3.' } })
+    expect(leaveGuard).toHaveBeenLastCalledWith(true, expect.stringContaining('sin guardar en la planificación'))
   })
 
   it('sin permiso de edición deshabilita los campos y esconde el botón', async () => {

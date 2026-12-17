@@ -36,6 +36,7 @@ import { studentFullName } from '@/lib/gradebook/labels'
 import { gradeSelectFromHundredths, gradeSelectToHundredths, type GradeRange } from '@/lib/gradebook/grade-scale'
 import { todayYmdUruguay as todayYmd } from '@/lib/libreta/absence-day'
 import { assessmentLockText, earliestGradableDate, openTramos } from '@/lib/gradebook/grade-window'
+import { apeStudentIds, studentsInView, type ApeGroup } from '@/lib/gradebook/ape'
 import {
   downloadStudentEvaluationsXlsx,
   printStudentEvaluations,
@@ -49,6 +50,7 @@ import StudentCombobox from '@/components/forms/StudentCombobox'
 import MoodleImportPanel from './MoodleImportPanel'
 import ActivityTypeOptions from './ActivityTypeOptions'
 import MoodlePushNote, { MoodleEditNote, MoodleSourceChip, deleteGradeQuestion, type MoodlePush } from './MoodlePushNote'
+import ApeGroupBar from './ApeGroupBar'
 import AssessmentsPanel from './AssessmentsPanel'
 import PeriodBlock, { type BlockLevel, type PeriodGradePatch } from './PeriodBlock'
 import { SubjectAttendanceTotal } from './SubjectAttendance'
@@ -160,6 +162,8 @@ type BoardResponse = {
   /** Días que hay para editar una evaluación desde su fecha. */
   editWindowDays?: number | null
   canWriteOutsideWindow?: boolean
+  /** Por período de APE, quiénes van: las planillas abren con ellos. */
+  apeGroups?: Record<string, ApeGroup>
 }
 
 /**
@@ -424,6 +428,7 @@ function GroupGradeForm({
   students,
   courseLabel,
   options,
+  apeGroups,
   onCancel,
   onSaved,
 }: {
@@ -431,6 +436,7 @@ function GroupGradeForm({
   students: readonly RosterStudent[]
   courseLabel: string
   options: Options
+  apeGroups?: Record<string, ApeGroup>
   onCancel: () => void
   onSaved: () => Promise<void>
 }) {
@@ -450,7 +456,14 @@ function GroupGradeForm({
 
   const activity = options.activityTypes.find((t) => t.id === activityTypeId)
   const cellOf = (studentId: string): GroupCell => cells[studentId] ?? { grade: '', absent: false }
-  const done = students.filter((s) => cellOf(s.studentId).absent || cellOf(s.studentId).grade !== '').length
+  const hasGrade = (studentId: string) => cellOf(studentId).absent || cellOf(studentId).grade !== ''
+  // En una APE la lista abre con los que van, y con quien ya tenga una nota puesta acá.
+  const [wholeGroup, setWholeGroup] = useState(false)
+  const ape = apeGroups?.[periodId] ?? null
+  const going = apeStudentIds(ape)
+  const onlyApe = going.size > 0 && !wholeGroup
+  const inView = studentsInView(students, going, wholeGroup, hasGrade)
+  const done = inView.filter(({ student }) => hasGrade(student.studentId)).length
   const inWindow = !minDate || date >= minDate
   const canSubmit = Boolean(activityTypeId && periodId && gradingScaleId && date) && inWindow && !saving
 
@@ -542,7 +555,8 @@ function GroupGradeForm({
               Calificar a todo el grupo
             </h2>
             <p className="mt-0.5 truncate text-sm text-gray-600">
-              Una actividad para todos{courseLabel ? ` · ${courseLabel}` : ''}. Poné la nota de cada uno y guardá todo junto.
+              {onlyApe ? 'Una actividad para los que van a APE' : 'Una actividad para todos'}
+              {courseLabel ? ` · ${courseLabel}` : ''}. Poné la nota de cada uno y guardá todo junto.
             </p>
           </div>
           <button
@@ -623,16 +637,17 @@ function GroupGradeForm({
           <div className="flex items-baseline justify-between gap-2">
             <h3 id="group-grade-list" className="text-sm font-semibold text-gray-900">Notas del grupo</h3>
             <p className="text-xs tabular-nums text-gray-500" aria-live="polite">
-              {done} de {students.length} con nota o &quot;no rindió&quot;
+              {done} de {inView.length} con nota o &quot;no rindió&quot;
             </p>
           </div>
+          {ape && <ApeGroupBar ape={ape} total={students.length} wholeGroup={wholeGroup} onChange={setWholeGroup} />}
           {students.length === 0 ? (
             <p className="rounded-lg border border-gray-200 px-3 py-4 text-sm text-gray-500">
               El grupo no tiene estudiantes matriculados.
             </p>
           ) : (
             <ul className="divide-y divide-gray-100 rounded-xl border border-gray-200">
-              {students.map((student, index) => {
+              {inView.map(({ student, index }) => {
                 const cell = cellOf(student.studentId)
                 const name = studentFullName(student)
                 return (
@@ -707,6 +722,13 @@ function EditGradeForm({
   // Una nota suelta es del alumno: se edita entera. De una evaluación del grupo sólo se toca la
   // nota de este alumno; cambiarle título, fecha o período desde acá lo cambiaba para todos.
   const individual = row.assessment.scope === 'INDIVIDUAL'
+  // Moverla sólo vale a un tramo abierto y a una fecha en plazo: a un tramo cerrado no entra nada.
+  const rules = useContext(WriteRules)
+  const tramos = gradablePeriods(options.periods).filter(
+    (p) => p.id === row.assessment.periodId || openTramos([p], rules.states).length > 0,
+  )
+  const ownDate = row.assessment.date
+  const minDate = rules.minDate && ownDate < rules.minDate ? ownDate : rules.minDate
   const [activityTypeId, setActivityTypeId] = useState(row.assessment.activityType?.id ?? options.activityTypes[0]?.id ?? '')
   const [periodId, setPeriodId] = useState(row.assessment.periodId)
   const [date, setDate] = useState(row.assessment.date)
@@ -780,14 +802,14 @@ function EditGradeForm({
             <label className="text-sm">
               <span className="mb-1 block text-xs text-gray-600">Período</span>
               <select value={periodId} onChange={(e) => setPeriodId(e.target.value)} className="w-full rounded border border-gray-300 px-2 py-1.5">
-                {gradablePeriods(options.periods).map((p) => (
+                {tramos.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
             </label>
             <label className="text-sm">
               <span className="mb-1 block text-xs text-gray-600">Fecha</span>
-              <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full rounded border border-gray-300 px-2 py-1.5" />
+              <input type="date" value={date} min={minDate} onChange={(e) => setDate(e.target.value)} className="w-full rounded border border-gray-300 px-2 py-1.5" />
             </label>
           </>
         )}
@@ -1155,7 +1177,7 @@ function StudentCard({
             return [
               period.name,
               {
-                c: saved?.valueHundredths ?? null,
+                c: saved?.conductValueHundredths ?? null,
                 r: saved?.meetingValueHundredths ?? null,
                 judgement: saved?.conceptualJudgement ?? null,
               },
@@ -1365,6 +1387,11 @@ function useMoodlePushRefresh(
   }, [board, pending, gradeBookId, setBoard, checks])
 }
 
+/** «31 estudiantes», o «6 de 31 estudiantes» si se ve sólo a los que van a la APE. */
+function showingText(visible: number, total: number): string {
+  return visible === total ? `${total} estudiantes` : `${visible} de ${total} estudiantes`
+}
+
 export default function EvaluationsBoard({
   gradeBookId,
   detail,
@@ -1386,6 +1413,8 @@ export default function EvaluationsBoard({
   const [showAll, setShowAll] = useState(() => !alumnoParam)
   const [periodFilter, setPeriodFilter] = useState('')
   useEffect(() => { setPeriodFilter('') }, [gradeBookId])
+  /** Con el período de una APE elegido: ver sólo a los que van o a todo el grupo. */
+  const [apeWholeGroup, setApeWholeGroup] = useState(false)
   const [adding, setAdding] = useState<{ studentId: string; preset: AddPreset } | null>(null)
   const [detailStudentIds, setDetailStudentIds] = useState<Set<string>>(() => new Set())
   const [showGroupSheet, setShowGroupSheet] = useState(false)
@@ -1512,8 +1541,9 @@ export default function EvaluationsBoard({
     })
   }
 
+  const ape = (periodFilter && board?.apeGroups?.[periodFilter]) || null
   const visibleStudents = showAll
-    ? students
+    ? studentsInView(students, apeStudentIds(ape), apeWholeGroup).map(({ student }) => student)
     : students.slice(focusIndex, focusIndex + 1)
 
   const selectedStudentId = students[focusIndex]?.studentId ?? ''
@@ -1594,6 +1624,7 @@ export default function EvaluationsBoard({
           students={students}
           courseLabel={courseLabel}
           options={options}
+          apeGroups={board?.apeGroups}
           onCancel={() => setGroupFormOpen(false)}
           onSaved={async () => {
             setGroupFormOpen(false)
@@ -1640,6 +1671,10 @@ export default function EvaluationsBoard({
         </label>
       </div>
 
+      {showAll && ape && (
+        <ApeGroupBar ape={ape} total={students.length} wholeGroup={apeWholeGroup} onChange={setApeWholeGroup} />
+      )}
+
       {/* Un escrito o una prueba se carga para todo el grupo en una planilla; la carta queda para
           las notas sueltas de cada alumno. Antes esta planilla estaba al final, como "avanzada". */}
       <details
@@ -1681,7 +1716,7 @@ export default function EvaluationsBoard({
             Anterior
           </button>
           <p aria-live="polite" aria-atomic="true" className="text-center text-xs text-slate-500">
-            {showAll ? `${students.length} estudiantes` : students.length > 0 ? `Estudiante ${focusIndex + 1} de ${students.length}` : 'Sin estudiantes'}
+            {showAll ? showingText(visibleStudents.length, students.length) : students.length > 0 ? `Estudiante ${focusIndex + 1} de ${students.length}` : 'Sin estudiantes'}
           </p>
           <button
             type="button"

@@ -1,7 +1,7 @@
-import { render, screen, within } from '@testing-library/react'
+import { createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LibretaShell from './LibretaShell'
-import { LibretaProvider } from '@/contexts/LibretaContext'
+import { LibretaProvider, useLeaveGuard } from '@/contexts/LibretaContext'
 import { sectionsFor } from '@/lib/libreta/menu'
 import { api } from '@/lib/api/client'
 
@@ -168,6 +168,66 @@ describe('<LibretaShell />', () => {
     expect(screen.queryByText(/Ciclo lectivo cerrado/)).not.toBeInTheDocument()
   })
 
+  describe('con cambios sin guardar', () => {
+    const QUESTION = 'Tenés cambios sin guardar. ¿Salir?'
+
+    function Unsaved() {
+      useLeaveGuard(true, QUESTION)
+      return <p>escribiendo</p>
+    }
+
+    async function openUnsaved(answer: boolean) {
+      mockedApi.mockResolvedValue(DETAIL)
+      const confirm = vi.spyOn(globalThis, 'confirm').mockReturnValue(answer)
+      render(
+        <LibretaProvider gradeBookId="gb-1">
+          <LibretaShell>
+            <Unsaved />
+          </LibretaShell>
+        </LibretaProvider>,
+      )
+      await screen.findByText('escribiendo')
+      return confirm
+    }
+
+    /** ¿El clic se frenó? (en jsdom el enlace no navega, pero `preventDefault` es lo que lo detiene). */
+    function clickIsStopped(link: HTMLElement, init: object = {}) {
+      const click = createEvent.click(link, init)
+      fireEvent(link, click)
+      return click.defaultPrevented
+    }
+
+    it('cambiar de sección, la lista del grupo y todas las libretas preguntan antes', async () => {
+      const confirm = await openUnsaved(false)
+
+      for (const name of [/Cierre de períodos/, 'Lista del grupo', /Todas las libretas/]) {
+        confirm.mockClear()
+        expect(clickIsStopped(screen.getByRole('link', { name }))).toBe(true)
+        expect(confirm).toHaveBeenCalledWith(QUESTION)
+      }
+    })
+
+    it('en el celular, el selector de sección no navega si se decide quedarse', async () => {
+      const confirm = await openUnsaved(false)
+      const select = screen.getByRole('combobox')
+
+      fireEvent.change(select, { target: { value: 'cierre' } })
+      expect(push).not.toHaveBeenCalled()
+
+      confirm.mockReturnValue(true)
+      fireEvent.change(select, { target: { value: 'cierre' } })
+      expect(push).toHaveBeenCalledWith('/libreta/gb-1/cierre')
+    })
+
+    it('la sección abierta, u otra pestaña, no pierden nada: no pregunta', async () => {
+      const confirm = await openUnsaved(false)
+
+      fireEvent.click(screen.getByRole('link', { current: 'page' }))
+      fireEvent.click(screen.getByRole('link', { name: 'Lista del grupo' }), { ctrlKey: true })
+      expect(confirm).not.toHaveBeenCalled()
+    })
+  })
+
   it('ante un error ofrece la vuelta a las libretas en lugar de dejar el marco vacío', async () => {
     mockedApi.mockRejectedValue(new Error('No asignada'))
 
@@ -188,7 +248,6 @@ describe('<LibretaShell />', () => {
 
   it('contrae y vuelve a expandir el menú lateral', async () => {
     mockedApi.mockResolvedValue(DETAIL)
-    const { fireEvent } = await import('@testing-library/react')
 
     renderShell()
     await screen.findByText('Menú Libro del Profesor')

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type MouseEvent } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { AlertTriangle, ArrowLeft, BookOpen, CalendarDays, CheckCheck, ChevronLeft, ChevronRight, ClipboardList, FilePenLine, GraduationCap, LayoutList, Loader2, NotebookPen, TrendingUp, UserRoundCheck, Users } from 'lucide-react'
@@ -44,7 +44,7 @@ export function supervisesLibreta(
  * espacio a la planilla.
  */
 export default function LibretaShell({ children }: { children: React.ReactNode }) {
-  const { gradeBookId, detail, loading, error } = useLibreta()
+  const { gradeBookId, detail, loading, error, confirmLeave } = useLibreta()
   const me = useOptionalAuth()?.me ?? null
   const pathname = usePathname()
   const router = useRouter()
@@ -82,6 +82,14 @@ export default function LibretaShell({ children }: { children: React.ReactNode }
     })
   }
 
+  /** Con cambios sin guardar se pregunta antes de irse. Abrir en otra pestaña o quedarse no los pierde. */
+  function askBeforeLeaving(event: MouseEvent<HTMLAnchorElement>) {
+    const otherTab = event.ctrlKey || event.metaKey || event.shiftKey
+    const sameScreen = event.currentTarget.getAttribute('href') === pathname
+    if (otherTab || sameScreen || confirmLeave()) return
+    event.preventDefault()
+  }
+
   if (loading && !detail) {
     return (
       <p className="flex items-center gap-2 py-10 text-sm text-gray-500">
@@ -112,7 +120,7 @@ export default function LibretaShell({ children }: { children: React.ReactNode }
     <div className="libreta-workspace space-y-5">
       <header className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <Link href="/libreta" className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-emerald-700">
+          <Link href="/libreta" onClick={askBeforeLeaving} className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-emerald-700">
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden />Todas las libretas
           </Link>
           <GroupSwitcher gradeBookId={gradeBookId} section={openSection} />
@@ -166,7 +174,10 @@ export default function LibretaShell({ children }: { children: React.ReactNode }
         <span className="mb-1.5 block text-xs font-medium text-slate-500">Sección de la libreta</span>
         <select
           value={openSection ?? ''}
-          onChange={(e) => router.push(e.target.value ? sectionHref(gradeBookId, e.target.value as LibretaSectionId) : `/libreta/${gradeBookId}`)}
+          onChange={(e) => {
+            if (!confirmLeave()) return
+            router.push(e.target.value ? sectionHref(gradeBookId, e.target.value as LibretaSectionId) : `/libreta/${gradeBookId}`)
+          }}
           className="min-h-11 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800"
         >
           <option value="">Lista del grupo</option>
@@ -207,6 +218,7 @@ export default function LibretaShell({ children }: { children: React.ReactNode }
 
           <Link
             href={`/libreta/${gradeBookId}`}
+            onClick={askBeforeLeaving}
             aria-current={!openSection ? 'page' : undefined}
             aria-label="Lista del grupo"
             title={menuCollapsed ? 'Lista del grupo' : undefined}
@@ -226,6 +238,7 @@ export default function LibretaShell({ children }: { children: React.ReactNode }
                   <li key={section.id}>
                     <Link
                       href={href}
+                      onClick={askBeforeLeaving}
                       aria-current={active ? 'page' : undefined}
                       aria-label={section.label}
                       title={section.label}
@@ -251,6 +264,7 @@ export default function LibretaShell({ children }: { children: React.ReactNode }
                   <li key={section.id}>
                     <Link
                       href={href}
+                      onClick={askBeforeLeaving}
                       aria-current={active ? 'page' : undefined}
                       title={section.hint}
                       className={`flex items-start gap-2.5 rounded-lg px-2.5 py-3 transition-colors ${

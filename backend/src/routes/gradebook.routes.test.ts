@@ -692,6 +692,64 @@ describe('PATCH /:id/assessments/:assessmentId', () => {
 
     expect(prismaMock.assessmentRevision.create).not.toHaveBeenCalled()
   })
+
+  describe('moverla a otro tramo o a otra fecha vale lo mismo que crearla ahí', () => {
+    const OTHER_PERIOD_ID = '99999999-9999-4999-8999-999999999999'
+
+    /** El tramo de la evaluación, abierto; el otro, como se diga. */
+    function otherPeriodIs(status: string) {
+      prismaMock.gradeBookPeriod.findUnique.mockImplementation(async ({ where }: any) =>
+        where.gradeBookId_periodId.periodId === OTHER_PERIOD_ID ? { status } : null,
+      )
+    }
+
+    function patch(body: object) {
+      return request(app())
+        .patch(`/gradebook/${GB_ID}/assessments/${ASSESSMENT_ID}`)
+        .set('Authorization', `Bearer ${tok()}`)
+        .send(body)
+    }
+
+    it('a un tramo cerrado no pasa: cambiaría un boletín ya cerrado', async () => {
+      otherPeriodIs('CLOSED')
+
+      const res = await patch({ periodId: OTHER_PERIOD_ID })
+
+      expect(res.status).toBe(403)
+      expect(res.body).toEqual({
+        message: 'Ese período está cerrado: la evaluación no se puede pasar ahí.',
+        code: 'PERIOD_CLOSED',
+      })
+      expect(prismaMock.assessment.update).not.toHaveBeenCalled()
+    })
+
+    it('a un tramo abierto sí', async () => {
+      otherPeriodIs('OPEN')
+
+      const res = await patch({ periodId: OTHER_PERIOD_ID })
+
+      expect(res.status).toBe(200)
+      expect(prismaMock.assessment.update.mock.calls[0][0].data).toMatchObject({ periodId: OTHER_PERIOD_ID })
+    })
+
+    it('el docente no le pone una fecha que ya está fuera de plazo', async () => {
+      scopeMock.mockImplementation(async (_u: string, code: string) => (code === 'gradebook.manage' ? null : 'own'))
+
+      const res = await patch({ date: '2025-11-03' })
+
+      expect(res.status).toBe(403)
+      expect(res.body.code).toBe('WINDOW_EXPIRED')
+      expect(prismaMock.assessment.update).not.toHaveBeenCalled()
+    })
+
+    it('dejar el mismo tramo y la misma fecha no vuelve a preguntar', async () => {
+      const res = await patch({ periodId: PERIOD_ID, date: '2026-05-10', title: 'Escrito 1 (recuperación)' })
+
+      expect(res.status).toBe(200)
+      // Sólo la consulta del tramo en el que ya está.
+      expect(prismaMock.gradeBookPeriod.findUnique).toHaveBeenCalledTimes(1)
+    })
+  })
 })
 
 describe('PUT /:id/assessments/:assessmentId/grades', () => {
@@ -831,6 +889,76 @@ describe('GET /:id/assessments/:assessmentId/grades', () => {
     expect(res.body.students).toHaveLength(1)
     expect(res.body.grades[0].valueHundredths).toBe(700)
     expect(res.body.permissions).toMatchObject({ canEdit: true, blockedReason: null, outsideWindow: false })
+    // Un tramo común: la planilla es de todo el grupo y no se consulta nada de las APE.
+    expect(res.body.ape).toBeNull()
+  })
+})
+
+describe('las planillas de una APE abren con los que van', () => {
+  const EBI_ROW = { ...ROW, courseOffering: { ...ROW.courseOffering, course: { ...ROW.courseOffering.course, level: 'EBI' } } }
+  const rules = { isMeeting: true, requiresGeneralGrade: false, requiresConceptualJudgement: false, startsOn: new Date('2026-12-01T12:00:00.000Z') }
+  const ENTREGA = { id: 'e4', code: 'ENTREGA_4', name: '4.ª Entrega', kind: 'ENTREGA', sortOrder: 100, ...rules, requiresGeneralGrade: true, requiresConceptualJudgement: true }
+  const APE = { id: 'dic', code: 'APE_DICIEMBRE', name: 'Diciembre · APE', kind: 'TRAMO', sortOrder: 110, ...rules }
+  const student = (studentId: string) => ({ studentId, studentEnrollmentId: `e-${studentId}`, firstName: 'Ana', lastName: 'B', documentId: null })
+  const STUDENT_A = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const STUDENT_B = 'aaaaaaaa-0000-4000-8000-000000000002'
+  const expected = {
+    reference: { periodId: 'e4', name: '4.ª Entrega' },
+    students: [{ studentId: STUDENT_B, valueHundredths: 400 }],
+    withoutGrade: 0,
+  }
+
+  beforeEach(() => {
+    prismaMock.gradeBook.findUnique.mockResolvedValue(EBI_ROW)
+    prismaMock.assessment.findMany.mockResolvedValue([])
+    prismaMock.assessmentGrade.findMany.mockResolvedValue([])
+    prismaMock.academicPeriod.findMany.mockResolvedValue([ENTREGA, APE])
+    prismaMock.studentPendingSubject.findMany.mockResolvedValue([])
+    prismaMock.gradingScale.findFirst.mockResolvedValue({
+      levels: [
+        { id: 'bajo', minValueHundredths: 100, maxValueHundredths: 499, isAlert: true },
+        { id: 'bien', minValueHundredths: 500, maxValueHundredths: 1000, isAlert: false },
+      ],
+    })
+    rosterMock.mockResolvedValue([student(STUDENT_A), student(STUDENT_B)])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
+      { periodId: 'e4', status: 'CLOSED', grades: [{ studentId: STUDENT_A, meetingValueHundredths: 900 }, { studentId: STUDENT_B, meetingValueHundredths: 400 }] },
+    ])
+  })
+
+  const board = () => request(app()).get(`/gradebook/${GB_ID}/grades-board`).set('Authorization', `Bearer ${tok()}`)
+
+  it('el tablero dice quiénes van en cada APE', async () => {
+    const res = await board()
+    expect(res.status).toBe(200)
+    expect(res.body.apeGroups).toEqual({ dic: expected })
+  })
+
+  it('al suplente no se le manda: lleva la R que puso el titular', async () => {
+    accessMock.mockResolvedValue({ level: 'SUBSTITUTE', canRead: true, canGrade: true, ownWorkOnly: true })
+    const res = await board()
+    expect(res.status).toBe(200)
+    expect(res.body.apeGroups).toEqual({})
+    expect(prismaMock.studentPendingSubject.findMany).not.toHaveBeenCalled()
+  })
+
+  it('la planilla de una evaluación de la APE también, y trae a todo el grupo', async () => {
+    readyForAssessments()
+    prismaMock.gradeBook.findUnique.mockResolvedValue(EBI_ROW)
+    prismaMock.academicPeriod.findMany.mockResolvedValue([ENTREGA, APE])
+    prismaMock.assessment.findFirst.mockResolvedValue({
+      ...(await prismaMock.assessment.findFirst()),
+      periodId: 'dic',
+      period: { id: 'dic', name: APE.name, code: APE.code },
+    })
+
+    const res = await request(app())
+      .get(`/gradebook/${GB_ID}/assessments/${ASSESSMENT_ID}/grades`)
+      .set('Authorization', `Bearer ${tok()}`)
+
+    expect(res.status).toBe(200)
+    expect(res.body.ape).toEqual(expected)
+    expect(res.body.students).toHaveLength(2)
   })
 })
 
@@ -3258,8 +3386,8 @@ describe('planilla del liceo: tramos y entregas', () => {
     prismaMock.assessment.findMany.mockResolvedValue([])
     prismaMock.assessmentGrade.findMany.mockResolvedValue([])
     prismaMock.academicPeriod.findMany.mockResolvedValue([
-      { id: 'p-open', startsOn: new Date('2026-03-01T12:00:00.000Z') },
-      { id: 'p-closed', startsOn: new Date('2026-03-01T12:00:00.000Z') },
+      { id: 'p-open', code: 'JULIO', startsOn: new Date('2026-03-01T12:00:00.000Z') },
+      { id: 'p-closed', code: 'MAYO_JUNIO', startsOn: new Date('2026-03-01T12:00:00.000Z') },
     ])
     prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
       {

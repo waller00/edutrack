@@ -3,13 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     academicPeriod: { findMany: vi.fn() },
+    gradeBook: { findUnique: vi.fn() },
     gradeBookPeriod: { findMany: vi.fn() },
+    gradingScale: { findFirst: vi.fn() },
+    studentEnrollment: { findMany: vi.fn() },
     studentPendingSubject: { findMany: vi.fn() },
   },
 }))
 vi.mock('../../db/prisma.js', () => ({ prisma: prismaMock }))
 
-import { apeGroup, isApePeriod, loadApeGroup } from './ape.js'
+import { apeGroup, apeOrWholeGroup, isApePeriod, loadApeGroup, loadApeGroups, loadClassApe } from './ape.js'
 
 const meeting = { isMeeting: true, requiresGeneralGrade: true, requiresConceptualJudgement: true }
 const apeRules = { isMeeting: true, requiresGeneralGrade: false, requiresConceptualJudgement: false }
@@ -145,5 +148,105 @@ describe('loadApeGroup', () => {
       subjectId: 'sub-1',
       origin: 'FAILED_THIS_YEAR',
     })
+  })
+})
+
+const ENROLLMENTS = ['ana', 'bruno', 'carla'].map((id) => ({ id: `en-${id}`, student: { id, firstName: id, lastName: id, documentId: null } }))
+
+describe('loadApeGroups', () => {
+  const book = { id: 'gb-1', schoolYearId: 'sy-1', subjectId: 'sub-1', courseOfferingId: 'off-1', orientationId: null, courseOrientationId: null, level: 'EBI' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    prismaMock.academicPeriod.findMany.mockResolvedValue(PERIODS)
+    prismaMock.studentEnrollment.findMany.mockResolvedValue(ENROLLMENTS)
+    prismaMock.gradingScale.findFirst.mockResolvedValue({ levels: LEVELS })
+    prismaMock.studentPendingSubject.findMany.mockResolvedValue([])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
+      { periodId: 'e4', grades: [{ studentId: 'ana', meetingValueHundredths: 400 }, { studentId: 'bruno', meetingValueHundredths: 300 }] },
+      { periodId: 'dic', grades: [{ studentId: 'ana', meetingValueHundredths: 600 }] },
+    ])
+  })
+
+  it('arma las dos APE del ciclo con una sola lectura: en febrero ya no está quien la salvó', async () => {
+    const groups = await loadApeGroups(book)
+    expect(Object.keys(groups)).toEqual(['dic', 'feb'])
+    expect(groups.dic.students.map((s) => s.studentId)).toEqual(['ana', 'bruno'])
+    expect(groups.feb.students.map((s) => s.studentId)).toEqual(['bruno'])
+    expect(prismaMock.gradeBookPeriod.findMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('un nivel sin APE (o un curso sin nivel) no pide nada más', async () => {
+    prismaMock.academicPeriod.findMany.mockResolvedValue([E3, E4])
+    expect(await loadApeGroups(book)).toEqual({})
+    expect(await loadApeGroups({ ...book, level: null })).toEqual({})
+    expect(prismaMock.gradeBookPeriod.findMany).not.toHaveBeenCalled()
+    expect(prismaMock.studentEnrollment.findMany).not.toHaveBeenCalled()
+  })
+
+  it('sin la R de la última reunión el período queda sin grupo: se ve a todos', async () => {
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([])
+    expect(await loadApeGroups(book)).toEqual({})
+  })
+})
+
+describe('loadClassApe', () => {
+  const cohort = { schoolYearId: 'sy-1', courseOfferingId: 'off-1', subjectId: 'sub-1', orientationId: null, courseOrientationId: null }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    prismaMock.academicPeriod.findMany.mockImplementation(async ({ where }: any) =>
+      where.code ? [{ ...DIC, level: 'EBI' }] : PERIODS,
+    )
+    prismaMock.gradeBook.findUnique.mockResolvedValue({ id: 'gb-1', schoolYearId: 'sy-1', subjectId: 'sub-1', courseOffering: { course: { level: 'EBI' } } })
+    prismaMock.gradingScale.findFirst.mockResolvedValue({ levels: LEVELS })
+    prismaMock.studentPendingSubject.findMany.mockResolvedValue([])
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([
+      { periodId: 'e4', grades: [{ studentId: 'bruno', meetingValueHundredths: 400 }, { studentId: 'ana', meetingValueHundredths: 900 }] },
+    ])
+  })
+
+  it('dice quiénes van, sin sus notas, buscando el día y la libreta de esa clase', async () => {
+    expect(await loadClassApe({ cohort, ymd: '2026-12-18', roster: ROSTER })).toEqual({
+      period: { id: 'dic', name: 'APE diciembre' },
+      studentIds: ['bruno'],
+    })
+    expect(prismaMock.academicPeriod.findMany.mock.calls[0][0].where).toEqual({
+      schoolYearId: 'sy-1',
+      isActive: true,
+      code: { startsWith: 'APE' },
+      startsOn: { lte: new Date('2026-12-18T23:59:59.999Z') },
+      endsOn: { gte: new Date('2026-12-18T00:00:00.000Z') },
+    })
+    expect(prismaMock.gradeBook.findUnique.mock.calls[0][0].where).toEqual({ scopeKey: 'et-subject-offering-off-1-sub-1' })
+  })
+
+  it('un día fuera de la APE, una clase sin materia, sin libreta o de otro nivel muestran a todos', async () => {
+    prismaMock.academicPeriod.findMany.mockResolvedValueOnce([])
+    expect(await loadClassApe({ cohort, ymd: '2026-11-18', roster: ROSTER })).toBeNull()
+    expect(prismaMock.gradeBook.findUnique).not.toHaveBeenCalled()
+
+    expect(await loadClassApe({ cohort: { ...cohort, subjectId: null }, ymd: '2026-12-18', roster: ROSTER })).toBeNull()
+    expect(await loadClassApe({ cohort, ymd: '2026-12-18', roster: [] })).toBeNull()
+
+    prismaMock.gradeBook.findUnique.mockResolvedValueOnce(null)
+    expect(await loadClassApe({ cohort, ymd: '2026-12-18', roster: ROSTER })).toBeNull()
+    prismaMock.gradeBook.findUnique.mockResolvedValueOnce({ id: 'gb-2', schoolYearId: 'sy-1', subjectId: 'sub-1', courseOffering: { course: { level: 'EMS' } } })
+    expect(await loadClassApe({ cohort, ymd: '2026-12-18', roster: ROSTER })).toBeNull()
+  })
+
+  it('sin la R de la última reunión no filtra', async () => {
+    prismaMock.gradeBookPeriod.findMany.mockResolvedValue([])
+    expect(await loadClassApe({ cohort, ymd: '2026-12-18', roster: ROSTER })).toBeNull()
+  })
+})
+
+describe('apeOrWholeGroup', () => {
+  it('si no se puede saber quién va, la planilla abre igual con todo el grupo', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(await apeOrWholeGroup(null, async () => { throw new Error('base caída') })).toBeNull()
+    expect(await apeOrWholeGroup({}, async () => ({ dic: 1 }))).toEqual({ dic: 1 })
+    expect(log).toHaveBeenCalledTimes(1)
+    log.mockRestore()
   })
 })

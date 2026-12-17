@@ -508,6 +508,13 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > catálogo de cursos que usa la matrícula lo leen por `students.manage` (`requireCatalogRead` en
 > `routes/courses.ts`), sin tener el módulo Cursos.
 
+> **Editar un estudiante edita la matrícula del año que se ve**, nunca lo matricula en el ciclo activo
+> de rebote (`enrollmentYearFor`, `routes/admin-students.ts`): corregirle el teléfono a un egresado lo
+> devolvía al liceo. La orientación va y vuelve con la ficha (`enrollmentOrientation` deriva su
+> `courseOrientationId`, el vínculo de la lista y la libreta). Todo buscador de estudiantes usa
+> `studentMatchesSearch` (`services/student-search.ts`): palabras sueltas, sin tildes, o la cédula con
+> puntos; `contains` mira un campo por vez y «ana pérez» no encontraba a nadie.
+
 > **C = conducta, R = rendimiento. La nota oficial es R.** C es la conducta en la asignatura
 > (`PeriodGrade.conductValueHundredths`, escala `CONDUCTA`); R, el rendimiento que pone el docente
 > (`PeriodGrade.meetingValueHundredths`, escala del nivel). Boletín, matriz, promedio, ficha e
@@ -632,6 +639,13 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > período cerrado y una fecha ya fuera del plazo (`assessmentWritePermissions`: el período cerrado
 > manda sobre la ventana), y `grades-board` dice por evaluación `canEdit`, `blockedReason` y
 > `editableUntil`: Calificaciones muestra un candado con el motivo y sólo ofrece tramos abiertos.
+> Mover una evaluación a otro tramo o fecha vale lo mismo que crearla ahí (`movedAssessmentBlock`):
+> antes se podía pasar a un tramo cerrado y cambiaba un boletín ya cerrado.
+
+> **Una sección de la libreta con algo sin guardar lo avisa con `useLeaveGuard`**
+> (`contexts/LibretaContext.tsx`): el menú, «Lista del grupo», «Todas las libretas» y el cambio de
+> grupo preguntan antes de irse. El `beforeunload` sólo cubre cerrar o recargar la pestaña: cambiar de
+> sección tiraba lo escrito sin decir nada. Una sección nueva que se edita llama al hook.
 
 > **Control y visado de libretas es una sola pantalla** (`/libreta/control`, `ControlVisadoPanel`):
 > una reunión en tres pasos (Carga, Cierre, Visado) que comparten la reunión y el grupo, cada uno con
@@ -672,6 +686,14 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > quién se califica ni pide nada para cerrar, porque la derivación la decide el liceo. Como en una APE
 > nada es obligatorio, cerrar con algo sin guardar lo perdía en silencio: `MeetingClosePanel` no
 > cierra ni reabre con `unsaved`.
+> El mismo filtro está en **todas las planillas de la APE**: la lista de una clase de esos días
+> (`loadClassApe`, campo `ape` de la hoja), «Calificar a todo el grupo» y las cartas con ese período
+> elegido (`apeGroups` de `grades-board`) y la planilla de una evaluación del grupo. Cada una dice
+> «6 de 31 van a APE» y tiene «Todos». En la lista, a quien no va no se le pone marca (ni presente ni
+> falta): `saveRollCall` sólo guarda a los marcados. Lo que ya está cargado nunca se esconde (si hay
+> marcas o notas de otros, abre con todos, `studentsInView`). Si el cálculo falla, la lista abre con
+> el grupo entero: no puede dejar a un docente sin pasar la lista (`apeOrWholeGroup`). Al suplente
+> le llega en la lista (quiénes van, sin notas) y no en la libreta: ahí trae la R, que no ve.
 
 > **Se visa dentro de la libreta, después de mirarla.** El paso Visado de Control es una bandeja
 > (estado en palabras, `reviewState`) con "Revisar", que abre `/libreta/:id/visado?reunion=`:
@@ -697,7 +719,9 @@ Frontend: `src/app/libreta/` con `LibretaShell` (marco tipo Libro del Profesor) 
 > Dirección y Adscripción con `students.accommodations` (no `students.manage`: su router,
 > `admin-student-accommodations.ts`, se monta aparte), desde la ficha o desde la hoja del alumno en
 > la libreta. El chip ADEC abre sólo las adecuaciones, como Gen abre las observaciones. "Visto por
-> docente" lo marca sólo el titular o el suplente al abrir la hoja.
+> docente" lo marca sólo el titular o el suplente al abrir la hoja. La vigencia es **por día de
+> Uruguay** (`currentAccommodations`): las fechas se guardan a las 00:00 UTC, que acá son las 21 h de
+> la víspera, y comparadas por hora la adecuación se vencía un día antes.
 
 Detalle funcional: [docs/FUNCIONALIDADES.md](docs/FUNCIONALIDADES.md) §11 ter
 

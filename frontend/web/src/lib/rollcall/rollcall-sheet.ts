@@ -28,11 +28,19 @@ export function buildDraft(students: SheetStudent[]): SheetDraft {
  * Una lista que nunca se pasó arranca con todos presentes: es el caso de casi todos, y el docente
  * sólo toca a quien faltó o llegó tarde. Una lista ya pasada muestra exactamente lo guardado; un
  * alumno sin marca ahí es un alta posterior y se deja sin estado para que el docente lo decida.
+ *
+ * En los días de una APE se espera sólo a los que van (`expected`): el resto queda sin marcar, que no
+ * es ni falta ni presente.
  */
-export function initialDraft(students: SheetStudent[], sessionStatus: 'PENDING' | 'TAKEN'): SheetDraft {
+export function initialDraft(
+  students: SheetStudent[],
+  sessionStatus: 'PENDING' | 'TAKEN',
+  expected?: ReadonlySet<string>,
+): SheetDraft {
   const draft = buildDraft(students)
   if (sessionStatus === 'TAKEN') return draft
   for (const student of students) {
+    if (expected?.size && !expected.has(student.studentId)) continue
     const cell = draft[student.studentId]
     if (!cell.status) draft[student.studentId] = { status: 'PRESENT', note: cell.note }
   }
@@ -163,6 +171,25 @@ export function mergeServerRoster(server: SheetStudent[], localDraft: SheetDraft
     next[student.studentId] = local ?? { status: student.status, note: student.note }
   }
   return next
+}
+
+/**
+ * De quiénes es la lista: todo el grupo o, en los días de una APE, los que van y quien tenga alguna
+ * marca. Sobre ellos se cuenta y se copia la hora anterior: a los demás no se los espera.
+ */
+export function expectedStudents(
+  students: SheetStudent[],
+  draft: SheetDraft,
+  going: ReadonlySet<string>,
+): SheetStudent[] {
+  if (going.size === 0) return students
+  return students.filter((s) => going.has(s.studentId) || Boolean(draft[s.studentId]?.status))
+}
+
+/** ¿Cambió algo de este alumno respecto de lo guardado? */
+export function isEdited(draft: SheetDraft, student: SheetStudent): boolean {
+  const cell = draft[student.studentId]
+  return (cell?.status ?? null) !== student.status || (cell?.note?.trim() || null) !== (student.note?.trim() || null)
 }
 
 export function fullName(student: { firstName: string; lastName: string }): string {

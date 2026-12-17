@@ -224,7 +224,11 @@ Registro **sin login obligatorio** del alumnado:
   (`/admin/tuition`), con su propio permiso (`tuition.manage`: Administración y Secretaría). Dirección
   y Adscripción gestionan la matrícula sin ver los pagos: la ficha y la lista no les traen cuotas, y
   mandarlas al guardar es 403 (`TUITION_FORBIDDEN`).
-- Filtros por ciclo lectivo y curso.
+- Filtros por ciclo lectivo y curso. El buscador encuentra por cualquier parte del nombre y del
+  apellido, en cualquier orden y sin tildes, o por la cédula con o sin puntos.
+- La ficha edita la matrícula **del año que se está viendo**. A quien egresó o se fue se le corrige la
+  última, y no vuelve a quedar matriculado en el ciclo en curso. La orientación se elige y se conserva
+  al editar; el resultado del año, la baja y su año se pueden borrar si se cargaron por error.
 
 **Pantalla estudiante con cuenta:** `/student/attendance` (consulta limitada si el usuario tiene rol STUDENT y permisos).
 
@@ -426,6 +430,10 @@ estudiantes, que no tienen cuenta en EduTrack. Son modelos y enums separados a p
   Dos horas seguidas del mismo grupo son dos listas distintas.
 - **Presente por defecto:** una lista que nunca se pasó abre con todos presentes; el docente sólo
   toca a quien faltó o llegó tarde. Una lista ya pasada muestra lo guardado.
+- **En los días de una APE** la lista abre sólo con los que van en esa materia («6 de 31 van a APE») y
+  empiezan presentes ellos. A los demás no se les pone nada: ni presente ni falta. «Todos» trae al
+  grupo, por si vino alguno más, y al marcarlo queda en la lista. Copiar la hora anterior y los
+  totales cuentan a los mismos.
 - **Marcación para celular:** cada estudiante tiene un único botón de estado, de al menos 48 px,
   que recorre **Presente → Ausente → Llegada tarde → Presente**. El color se acompaña con texto e
   icono. La búsqueda por nombre o documento conserva las marcas del grupo completo. El resumen y
@@ -633,7 +641,14 @@ todavía no se habilita, está cerrado o reabierto, y si al alumno le falta comp
   `GET /gradebook/:id/periods/:periodId`): quienes tienen R en alerta en la última reunión de boletín
   y quienes el liceo derivó en esa materia; en la de febrero, los que no la salvaron en diciembre.
   «Todos» muestra al resto del grupo. Es sólo una vista: se califica a cualquiera y para cerrar una
-  APE no se exige nada. El visado de Dirección abre igual.
+  APE no se exige nada. El visado de Dirección abre igual. Pasa lo mismo al **pasar la lista** en esos
+  días, en **Calificar a todo el grupo**, en las cartas con ese período elegido y en la planilla de una
+  evaluación del grupo. Si ya hay marcas o notas de alguien que no va, abre con todos: no las esconde.
+- **Pasar una evaluación a otro tramo o a otra fecha** sigue las reglas de crearla ahí: un tramo
+  cerrado no la recibe y el docente no le pone una fecha fuera de plazo. La pantalla ofrece sólo los
+  tramos abiertos.
+- **Salir con algo sin guardar pregunta antes:** en la planificación, la planilla de notas y el cierre,
+  al cambiar de sección, de grupo o volver a las libretas.
 - **No se cierra con cambios sin guardar** (notas, juicio o informe del grupo): el panel lo avisa. Al
   cerrar o reabrir, la planilla se vuelve a leer en el mismo período.
 - **Informe general del grupo** (`GradeBookPeriod.groupReport`): el docente lo escribe por período
@@ -850,7 +865,7 @@ todavía no se habilita, está cerrado o reabierto, y si al alumno le falta comp
   sistema (ver `docs/POLITICA_PRIVACIDAD.md` §4 bis). Las cargan Administración, Dirección y
   Adscripción (`students.accommodations`) desde la ficha del estudiante o desde esta hoja; el chip
   **ADEC** abre sólo las adecuaciones (fecha, resumen, enlace y quién la cargó), igual que **Gen**
-  abre las observaciones generales.
+  abre las observaciones generales. Una adecuación «hasta el 18» vale todo el día 18.
 - **Descriptor (RF-053):** se deriva al leer del tramo de la escala, nunca se guarda. Un cambio en
   la redacción reglamentaria no reescribe libretas viejas.
 - **Un período cerrado congela sus evaluaciones**, no sólo la calificación general: si no, se

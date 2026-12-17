@@ -9,7 +9,8 @@ import { judgementLabelOf, periodKind, type LibretaPeriod } from '@/lib/gradeboo
 import { todayYmdUruguay } from '@/lib/libreta/absence-day'
 import { confirmDiscard, useUnsavedChangesWarning } from '@/lib/hooks/useUnsavedChangesWarning'
 import GradeSelect from './GradeSelect'
-import ApeGroupBar, { apeReason, type ApeGroup } from './ApeGroupBar'
+import { apeStudentIds, studentsInView, type ApeGroup } from '@/lib/gradebook/ape'
+import ApeGroupBar, { apeReason } from './ApeGroupBar'
 import TextHistory from './TextHistory'
 import ConductSelect, { conductText, type ConductOption } from './ConductSelect'
 import ScrollRegion from '@/components/common/ScrollRegion'
@@ -88,9 +89,7 @@ export function rowPatch(row: SheetRow, draft: RowDraft): Patch | null {
 
 /** Las filas a la vista, con su número de lista: en una APE, sólo los que van salvo que se pida todo el grupo. */
 function visibleRows(sheet: Sheet, wholeGroup: boolean): { row: SheetRow; index: number }[] {
-  const rows = sheet.students.map((row, index) => ({ row, index }))
-  const going = new Set(sheet.ape?.students.map((s) => s.studentId))
-  return wholeGroup || going.size === 0 ? rows : rows.filter(({ row }) => going.has(row.studentId))
+  return studentsInView(sheet.students, apeStudentIds(sheet.ape), wholeGroup).map(({ student, index }) => ({ row: student, index }))
 }
 
 /** De los que van a la APE, cuántos ya tienen R en este período. */

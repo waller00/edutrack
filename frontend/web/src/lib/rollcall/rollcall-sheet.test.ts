@@ -4,8 +4,10 @@ import {
   applyCopySuggestion,
   buildDraft,
   countByStatus,
+  expectedStudents,
   fullName,
   initialDraft,
+  isEdited,
   isSheetComplete,
   mergeServerRoster,
   setNote,
@@ -38,6 +40,37 @@ describe('buildDraft', () => {
 
   it('deja sin estado a quien no tiene marca', () => {
     expect(buildDraft(students).a).toEqual({ status: null, note: null })
+  })
+})
+
+describe('en una APE', () => {
+  const going = new Set(['b'])
+
+  it('empiezan presentes sólo los que van: al resto no se le pone nada', () => {
+    const draft = initialDraft(students, 'PENDING', going)
+    expect(students.map((s) => draft[s.studentId].status)).toEqual([null, 'PRESENT', null])
+    expect(toSavePayload(draft, students)).toEqual([{ studentId: 'b', status: 'PRESENT', note: null }])
+  })
+
+  it('se espera a los que van y a quien el docente haya marcado igual', () => {
+    const draft = initialDraft(students, 'PENDING', going)
+    expect(expectedStudents(students, draft, going).map((s) => s.studentId)).toEqual(['b'])
+    const withGuest = setStatus(draft, 'c', 'PRESENT')
+    expect(expectedStudents(students, withGuest, going).map((s) => s.studentId)).toEqual(['b', 'c'])
+  })
+
+  it('sin APE se espera a todo el grupo', () => {
+    expect(expectedStudents(students, buildDraft(students), new Set())).toEqual(students)
+  })
+})
+
+describe('isEdited', () => {
+  it('compara con lo guardado; un comentario en blanco no es un cambio', () => {
+    const saved = student('a', { status: 'PRESENT' })
+    expect(isEdited({ a: { status: 'PRESENT', note: '  ' } }, saved)).toBe(false)
+    expect(isEdited({ a: { status: 'LATE', note: null } }, saved)).toBe(true)
+    expect(isEdited({ a: { status: 'PRESENT', note: 'se fue antes' } }, saved)).toBe(true)
+    expect(isEdited({}, student('b'))).toBe(false)
   })
 })
 

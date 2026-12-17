@@ -35,7 +35,7 @@ import { formatClosureStamp, periodStatusText } from '@/lib/gradebook/period-inf
 import { todayYmdUruguay } from '@/lib/libreta/absence-day'
 import { libretaCode } from '@/components/libreta/MisLibretas'
 import type { GradeBookDetail, RosterStudent } from '@/lib/gradebook/types'
-import { useOptionalLibreta } from '@/contexts/LibretaContext'
+import { useLeaveGuard } from '@/contexts/LibretaContext'
 import PeriodBlock, { type BlockGrade, type BlockLevel } from './PeriodBlock'
 import MeetingClosePanel from './MeetingClosePanel'
 import GradeSelect from './GradeSelect'
@@ -373,12 +373,8 @@ export default function CierreAlumnoBoard({
   // Antes cambiar de alumno o de libreta tiraba lo cargado sin avisar.
   useUnsavedChangesWarning(dirty)
   const unsaved = mode === 'grupo' ? groupDirty : dirty
-  // El selector de grupo de la libreta pregunta antes de irse con cambios sin guardar.
-  const setLeaveGuard = useOptionalLibreta()?.setLeaveGuard
-  useEffect(() => {
-    setLeaveGuard?.({ dirty: unsaved, message: DISCARD_MESSAGE })
-    return () => setLeaveGuard?.(null)
-  }, [setLeaveGuard, unsaved])
+  // El menú y el selector de grupo de la libreta preguntan antes de irse con cambios sin guardar.
+  useLeaveGuard(unsaved, DISCARD_MESSAGE)
 
   function selectStudent(studentId: string) {
     const idx = students.findIndex((s) => s.studentId === studentId)

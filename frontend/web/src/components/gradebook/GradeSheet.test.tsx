@@ -113,4 +113,33 @@ describe('GradeSheet', () => {
     render(<GradeSheet gradeBookId="gb-1" assessmentId="a-1" />)
     expect(await screen.findByText('1 calificados · 0 ausentes · 1 pendientes')).toBeInTheDocument()
   })
+
+  describe('en una APE', () => {
+    const ape = {
+      reference: { periodId: 'p4', name: '4.ª Entrega' },
+      students: [{ studentId: 's2', valueHundredths: 400 }],
+      withoutGrade: 0,
+    }
+
+    it('abre con los que van, con su número de lista, y «Todos» trae al resto', async () => {
+      mockedApi.mockResolvedValue({ ...SHEET, grades: [], ape } as any)
+      render(<GradeSheet gradeBookId="gb-1" assessmentId="a-1" />)
+
+      expect(await screen.findByText('1 de 2 va a APE en esta materia.')).toBeInTheDocument()
+      expect(screen.getByText('0 calificados · 0 ausentes · 1 pendientes')).toBeInTheDocument()
+      expect(cellFor('Cardozo, Beto').closest('tr')).toHaveTextContent(/^2/)
+      expect(screen.queryByLabelText('Calificación de Benítez, Ana')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Todos (2)' }))
+      expect(cellFor('Benítez, Ana')).toBeInTheDocument()
+    })
+
+    it('si ya hay notas de alguien que no va, abre con todos: no las esconde', async () => {
+      mockedApi.mockResolvedValue({ ...SHEET, ape } as any)
+      render(<GradeSheet gradeBookId="gb-1" assessmentId="a-1" />)
+
+      expect(await screen.findByRole('button', { name: 'Todos (2)' })).toHaveAttribute('aria-pressed', 'true')
+      expect(cellFor('Benítez, Ana').value).toBe('7')
+    })
+  })
 })

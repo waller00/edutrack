@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Save } from 'lucide-react'
 import { api } from '@/lib/api/client'
-import { useLibreta } from '@/contexts/LibretaContext'
+import { useLeaveGuard, useLibreta } from '@/contexts/LibretaContext'
 import { useUnsavedChangesWarning } from '@/lib/hooks/useUnsavedChangesWarning'
 import TextHistory from '@/components/gradebook/TextHistory'
 
@@ -48,6 +48,7 @@ export default function PlanificacionSection() {
     (key) => (planning[key] ?? '') !== (saved[key] ?? ''),
   )
   useUnsavedChangesWarning(dirty)
+  useLeaveGuard(dirty, 'Tenés cambios sin guardar en la planificación. ¿Salir sin guardarlos?')
 
   const load = useCallback(async () => {
     setLoading(true)

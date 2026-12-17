@@ -5,7 +5,7 @@ import { api } from '@/lib/api/client'
 import type { GradeBookDetail } from '@/lib/gradebook/types'
 import { confirmDiscard } from '@/lib/hooks/useUnsavedChangesWarning'
 
-/** Una sección con cambios sin guardar: lo que hay que preguntar antes de irse a otra libreta. */
+/** Una sección con cambios sin guardar: lo que hay que preguntar antes de irse a otra sección o libreta. */
 export type LeaveGuard = { dirty: boolean; message: string }
 
 /**
@@ -73,6 +73,19 @@ export function LibretaProvider({
 /** Lo mismo, fuera de una libreta `null` (pantallas que también se usan sueltas). */
 export function useOptionalLibreta(): LibretaContextValue | null {
   return useContext(LibretaContext)
+}
+
+/**
+ * La pantalla abierta tiene cambios sin guardar: el menú de la libreta, «Todas las libretas» y el
+ * cambio de grupo preguntan antes de irse. Fuera de una libreta no hace nada.
+ */
+export function useLeaveGuard(dirty: boolean, message: string): void {
+  const setLeaveGuard = useOptionalLibreta()?.setLeaveGuard
+  useEffect(() => {
+    if (!dirty) return
+    setLeaveGuard?.({ dirty, message })
+    return () => setLeaveGuard?.(null)
+  }, [setLeaveGuard, dirty, message])
 }
 
 export function useLibreta(): LibretaContextValue {
