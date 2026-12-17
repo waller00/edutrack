@@ -1722,15 +1722,27 @@ r.put('/:id', async (req: any, res) => {
  * Lo que un borrado definitivo destruiría en cascada. Las notas (incluida la R oficial) y la
  * asistencia son la escolaridad del alumno, y las cuotas pagas, plata cobrada: con cualquiera de
  * eso no se borra, se da de baja la matrícula.
+ *
+ * También el seguimiento que cargan Dirección y Adscripción: adecuaciones, justificativos, juicios
+ * de reunión, previas y conducta. Antes no contaban, y quien gestiona la matrícula sin ver ese
+ * seguimiento (Secretaría) borraba a un alumno de principio de año y se lo llevaba. Va sumado en un
+ * solo número: el detalle no le dice a quien no ve adecuaciones que el alumno las tiene.
  */
 async function studentHistoryCounts(studentId: string) {
-  const [assessmentGrades, periodGrades, attendanceEntries, paidTuitionMonths] = await Promise.all([
-    prisma.assessmentGrade.count({ where: { studentId } }),
-    prisma.periodGrade.count({ where: { studentId } }),
-    prisma.studentAttendanceEntry.count({ where: { studentId } }),
+  const where = { studentId }
+  const [assessmentGrades, periodGrades, attendanceEntries, paidTuitionMonths, ...followUp] = await Promise.all([
+    prisma.assessmentGrade.count({ where }),
+    prisma.periodGrade.count({ where }),
+    prisma.studentAttendanceEntry.count({ where }),
     prisma.studentTuitionMonth.count({ where: { studentId, paid: true } }),
+    prisma.studentAccommodation.count({ where }),
+    prisma.studentAbsenceJustificationRange.count({ where }),
+    prisma.teacherMeetingRecord.count({ where }),
+    prisma.studentPendingSubject.count({ where }),
+    prisma.studentConductRecord.count({ where }),
   ])
-  return { assessmentGrades, periodGrades, attendanceEntries, paidTuitionMonths }
+  const followUpRecords = followUp.reduce((total, count) => total + count, 0)
+  return { assessmentGrades, periodGrades, attendanceEntries, paidTuitionMonths, followUpRecords }
 }
 
 r.delete('/:id', async (req, res) => {
@@ -1740,7 +1752,7 @@ r.delete('/:id', async (req, res) => {
     if (Object.values(history).some((count) => count > 0)) {
       return res.status(409).json({
         message:
-          'No se puede eliminar: el estudiante tiene notas, asistencias o cuotas pagas. Dalo de baja en su matrícula.',
+          'No se puede eliminar: el estudiante tiene notas, asistencias, cuotas pagas o registros de seguimiento. Dalo de baja en su matrícula.',
         code: 'STUDENT_HAS_HISTORY',
         detail: history,
       })

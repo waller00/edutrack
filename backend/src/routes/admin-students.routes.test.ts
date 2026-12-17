@@ -28,11 +28,14 @@ const {
     assessmentGrade: { count: vi.fn() },
     periodGrade: { count: vi.fn() },
     studentAttendanceEntry: { count: vi.fn() },
+    studentAbsenceJustificationRange: { count: vi.fn() },
+    teacherMeetingRecord: { count: vi.fn() },
+    studentConductRecord: { count: vi.fn() },
     user: { findFirst: vi.fn(), findUnique: vi.fn() },
     course: { findUnique: vi.fn() },
     studentPhoto: { findUnique: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
-    studentAccommodation: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
-    studentPendingSubject: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
+    studentAccommodation: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
+    studentPendingSubject: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn(), count: vi.fn() },
     schoolYear: { findMany: vi.fn() },
     studentEnrollment: {
       findMany: vi.fn(),
@@ -1009,6 +1012,11 @@ describe('DELETE /admin/students/:id', () => {
       prismaMock.periodGrade.count,
       prismaMock.studentAttendanceEntry.count,
       prismaMock.studentTuitionMonth.count,
+      prismaMock.studentAccommodation.count,
+      prismaMock.studentAbsenceJustificationRange.count,
+      prismaMock.teacherMeetingRecord.count,
+      prismaMock.studentPendingSubject.count,
+      prismaMock.studentConductRecord.count,
     ]) {
       counter.mockReset().mockResolvedValue(0)
     }
@@ -1036,7 +1044,33 @@ describe('DELETE /admin/students/:id', () => {
 
     expect(res.status).toBe(409)
     expect(res.body.code).toBe('STUDENT_HAS_HISTORY')
-    expect(res.body.detail).toEqual({ assessmentGrades: 0, periodGrades: 4, attendanceEntries: 120, paidTuitionMonths: 0 })
+    expect(res.body.detail).toEqual({ assessmentGrades: 0, periodGrades: 4, attendanceEntries: 120, paidTuitionMonths: 0, followUpRecords: 0 })
+    expect(prismaMock.student.delete).not.toHaveBeenCalled()
+  })
+
+  it('no borra a un estudiante con seguimiento de Dirección, aunque todavía no tenga notas ni listas', async () => {
+    // Una adecuación y un justificativo: se iban en cascada con el alumno.
+    prismaMock.studentAccommodation.count.mockResolvedValue(1)
+    prismaMock.studentAbsenceJustificationRange.count.mockResolvedValue(1)
+
+    const res = await request(app())
+      .delete(`/admin/students/${STUDENT_ID}`)
+      .set('Authorization', `Bearer ${tok()}`)
+
+    expect(res.status).toBe(409)
+    expect(res.body.code).toBe('STUDENT_HAS_HISTORY')
+    // Sumado: no dice que es una adecuación (no la ve quien gestiona la matrícula sin seguimiento).
+    expect(res.body.detail).toEqual({ assessmentGrades: 0, periodGrades: 0, attendanceEntries: 0, paidTuitionMonths: 0, followUpRecords: 2 })
+    expect(JSON.stringify(res.body)).not.toMatch(/adecuaci/i)
+    expect(prismaMock.student.delete).not.toHaveBeenCalled()
+  })
+
+  it('los juicios de reunión, las previas y la conducta también cuentan', async () => {
+    for (const counter of [prismaMock.teacherMeetingRecord.count, prismaMock.studentPendingSubject.count, prismaMock.studentConductRecord.count]) {
+      counter.mockResolvedValueOnce(1)
+      const res = await request(app()).delete(`/admin/students/${STUDENT_ID}`).set('Authorization', `Bearer ${tok()}`)
+      expect(res.status).toBe(409)
+    }
     expect(prismaMock.student.delete).not.toHaveBeenCalled()
   })
 })
@@ -1083,6 +1117,11 @@ describe('auditoría de la matrícula', () => {
       prismaMock.periodGrade.count,
       prismaMock.studentAttendanceEntry.count,
       prismaMock.studentTuitionMonth.count,
+      prismaMock.studentAccommodation.count,
+      prismaMock.studentAbsenceJustificationRange.count,
+      prismaMock.teacherMeetingRecord.count,
+      prismaMock.studentPendingSubject.count,
+      prismaMock.studentConductRecord.count,
     ]) {
       counter.mockReset().mockResolvedValue(0)
     }
